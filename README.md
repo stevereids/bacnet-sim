@@ -8,6 +8,7 @@ Runs two ways, from the same source (`src/`):
 |---|---|---|
 | **Standalone Windows program** | `bacnet-sim.exe` (built by `build.bat` or GitHub Actions) | [docs/standalone.md](docs/standalone.md) |
 | **Node-RED flow** | import `node-red/bacnet-sim-flow.json` | [docs/node-red.md](docs/node-red.md) |
+| **New object types, import page, restart** | | [docs/objects-and-import.md](docs/objects-and-import.md) |
 
 ## Features
 
