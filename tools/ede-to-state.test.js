@@ -99,6 +99,24 @@ t('single-file EDE: tables embedded in the file, text units, inline state texts'
   assert.strictEqual(load(o5).devices[0].objs.find(x => x.t === 'AI').units, 62);
 });
 
+t('semicolon EDE (European exports): header lines, decimal comma, Windows-1252 text, trend logs matched by name', () => {
+  const txt = ['# Proposal_Engineering-Data-Exchange - B.I.G.-EU;;;;;;;;;;;;;;;;', 'PROJECT_NAME;semi.csv;;;;;;;;;;;;;;;', 'VERSION_OF_REFERENCEFILE;1;;;;;;;;;;;;;;;',
+    'TIMESTAMP_OF_LAST_CHANGE;1/26/2018 8:04:03 AM;;;;;;;;;;;;;;;', 'AUTHOR_OF_LAST_CHANGE;Converter;;;;;;;;;;;;;;;', 'VERSION_OF_LAYOUT;3;;;;;;;;;;;;;;;',
+    '#mandatory;mandatory;mandatory;mandatory;mandatory;optional;optional;optional;optional;optional;optional;optional;optional;optional;optional;optional',
+    '# keyname;device obj.-instance;object-name;object-type;object-instance;description;present-value-default;min-present-value;max-present-value;commandable;supports COV;hi-limit;low-limit;state-text-reference;unit-code;vendor-specific-address',
+    'X.DEV;1081;Floor heating;8;1081;;;;;N;N;;;;;80',
+    'X.RT601XS1;1081;X.RT601XS1;2;0;Ønsket romtemp dag;21,5;;;Y;Y;3.402823E+38;-3.402823E+38;;62;80',
+    'X.RT601;1081;X.RT601;0;19;Romtemperatur;;15,5;25;N;Y;24,5;16;;62;80',
+    'X.SB401du;1081;X.SB401du;4;4;Dig utg. gulvvarmeventil;0;;;Y;Y;;;;;80',
+    'X.RT601_TL;1081;X.RT601_TL;20;0;Romtemperatur_TL;;;;N;N;;;;;80', 'X.OTHER_TL;1081;X.OTHER_TL;20;1;;;;;N;N;;;;;80', ''].join('\r\n');
+  for (const [name, enc] of [['semi.csv', 'utf8'], ['semi1252.csv', 'latin1']]) {
+    const o2 = path.join(tmp, name + '.json'), r = run([write(name, txt, enc), '-o', o2]); assert.strictEqual(r.status, 0, r.stderr); assert.strictEqual(r.stderr, '', name);
+    const d = load(o2).devices[0], o = (t, i) => d.objs.find(x => x.t === t && x.i === i);
+    assert.strictEqual(d.name, 'Floor heating'); assert.strictEqual(o('AV', 0).desc, 'Ønsket romtemp dag'); assert.strictEqual(o('AV', 0).value, 21.5);
+    assert.deepStrictEqual([o('AI', 19).sim.min, o('AI', 19).sim.max, o('AI', 19).hi, o('AI', 19).lo], [15.5, 25, 24.5, 16]);
+    assert.strictEqual(o('TL', 0).src, 'AI:19', 'X.RT601_TL logs X.RT601'); assert.strictEqual(o('TL', 1).src, 'AI:19', 'no matching name: falls back to the first point');
+  }
+});
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edesim-')), state = path.join(dir, 'bacnet-sim-state.json'); fs.copyFileSync(out.replace('sample.json', 'sample.json'), state);
   run([sample, '-o', state, '--force', '-q']);

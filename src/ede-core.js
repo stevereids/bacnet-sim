@@ -29,9 +29,11 @@ function addTableRow(map, f) {                             // code,text,text,...
   f = f.slice(); while (f.length > 1 && f[f.length - 1] === '') f.pop();
   if (f.length >= 1 && f[0].trim() !== '') map.set(tkey(f[0]), f.slice(1));
 }
+const EDE_HEADER_KEYS = /^(PROJECT_NAME|VERSION_OF_REFERENCEFILE|TIMESTAMP_OF_LAST_CHANGE|AUTHOR_OF_LAST_CHANGE|VERSION_OF_LAYOUT)$/i;
 function parse(text, warn) {
   warn = warn || (() => { });
-  const lines = splitText(text); let delim = ',', cols = Object.assign({}, COLS); const rows = [];
+  const lines = splitText(text); let cols = Object.assign({}, COLS); const rows = [];
+  let delim = guessDelim(lines.filter(l => l.trim() && l.trim()[0] !== '#').slice(0, 20).join('\n'));   // whole-file guess (semicolon in many European exports); the "# keyname" line confirms it
   const embedded = { state: new Map(), unit: new Map() }; let section = null;   // single-file EDE: texts tables inside the same file
   const isObjRow = f => { const t = f[cols.type] === undefined ? '' : f[cols.type].trim(); return /^\d+$/.test(t) || TYPE_NAMES[t.toLowerCase()] !== undefined; };
   lines.forEach((raw, n) => {
@@ -48,6 +50,7 @@ function parse(text, warn) {
       return;
     }
     const f = splitLine(raw, delim);
+    if (EDE_HEADER_KEYS.test(f[0].trim())) return;          // PROJECT_NAME, VERSION_OF_LAYOUT ... file header lines
     if (!isObjRow(f) && (/^\d+$/.test(f[0].trim()) || (section && f.length >= 2 && f[0].trim() !== '' && !/^\d+$/.test((f[cols.inst] || '').trim())))) {   // a texts-table row inside the EDE file
       const g = splitLine(raw, guessDelim(raw)); const texts = g.slice(1).filter(x => x !== '');
       const which = section || (texts.length >= 2 ? 'state' : 'unit');
@@ -254,10 +257,13 @@ function convert(rows, stateTexts, unitTexts, opt, warn) {
     const gen = o => { o._gen = true; return o; };
     for (const i of [1, 2, 3]) if (!has('NC', i)) objs.push(gen(mkNC(i)));        // the simulator always has these, add them when the EDE file lacks them
     if (!objs.some(o => o.t === 'SCH')) objs.push(gen(mkSCH(1)));
-    const src = ['AI:1', 'AV:1', 'BI:1'].find(k => objs.some(o => o.t + ':' + o.i === k)) || '';
+    const pts = objs.filter(o => ['AI', 'AO', 'AV', 'BI', 'BO', 'BV', 'MSI', 'MSO', 'MSV'].includes(o.t)).sort((a, b) => ORDER.indexOf(a.t) - ORDER.indexOf(b.t) || a.i - b.i);
+    const src = ['AI:1', 'AV:1', 'BI:1'].find(k => objs.some(o => o.t + ':' + o.i === k)) || (pts[0] ? pts[0].t + ':' + pts[0].i : '');
     if (!objs.some(o => o.t === 'TL')) objs.push(gen(mkTL(1, src)));
-    else for (const o of objs) if (o.t === 'TL' && !o.src) {   // EDE trend logs have no source: TL n logs AI:n (else AV:n, BI:n), falling back to the first point
-      o.src = ['AI', 'AV', 'BI'].map(t => t + ':' + o.i).find(k => objs.some(x => x.t + ':' + x.i === k)) || src;
+    else for (const o of objs) if (o.t === 'TL' && !o.src) {   // EDE trend logs have no source: a name like "<point name>_TL" logs that point,
+      const base = String(o.name || '').replace(/[\s._-]*(TL|TrendLog|Trend|Log)$/i, '');   // else TL n logs AI:n (else AV:n, BI:n), else the first point
+      const byName = base && base !== o.name && objs.find(x => x !== o && !['TL', 'NC', 'SCH', 'CAL', 'EE'].includes(x.t) && x.name === base);
+      o.src = byName ? byName.t + ':' + byName.i : ['AI', 'AV', 'BI'].map(t => t + ':' + o.i).find(k => objs.some(x => x.t + ':' + x.i === k)) || src;
     }
     objs.sort((a, b) => ORDER.indexOf(a.t) - ORDER.indexOf(b.t) || a.i - b.i);
     return { inst: d.inst, name: d.name, desc: d.desc, vendorId: opt.vendorId, vendorName: 'Node-RED BACnet Simulator', model: 'NR-BACSIM-1', fw: '1.0.0', appVer: '1.0.0', dbRev: 1, mac, objs };

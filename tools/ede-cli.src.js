@@ -68,10 +68,14 @@ function main(argv) {
   if (fs.existsSync(out) && !a.force) fail(out + ' already exists - give another name with -o, or use --force to overwrite it');
   if (a.stateTexts && !fs.existsSync(stFile)) fail('state texts file not found: ' + stFile);
   if (a.unitTexts && !fs.existsSync(unFile)) fail('unit texts file not found: ' + unFile);
-  const rd = (f, enc) => fs.readFileSync(f, enc).replace(/^\uFEFF/, '');
-  const files = [{ name: path.basename(input), text: rd(input, 'utf8') }];
-  if (fs.existsSync(stFile)) files.push({ name: 'x_StateTexts.csv', text: rd(stFile, 'utf8') });     // the names only tell the converter which file is which
-  if (fs.existsSync(unFile)) files.push({ name: 'x_UnitTexts.csv', text: rd(unFile, 'latin1') });
+  const rd = f => {                                       // UTF-8, else Windows-1252 (common in semicolon-separated European exports)
+    const b = fs.readFileSync(f); let t;
+    try { t = new TextDecoder('utf-8', { fatal: true }).decode(b); } catch (e) { t = new TextDecoder('windows-1252').decode(b); }
+    return t.replace(/^\uFEFF/, '');
+  };
+  const files = [{ name: path.basename(input), text: rd(input) }];
+  if (fs.existsSync(stFile)) files.push({ name: 'x_StateTexts.csv', text: rd(stFile) });     // the names only tell the converter which file is which
+  if (fs.existsSync(unFile)) files.push({ name: 'x_UnitTexts.csv', text: rd(unFile) });
   let r;
   try { r = EDE.build(files, a, a.quiet ? null : m => console.error('warning: ' + m)); } catch (e) { fail(e.message); }
   const state = r.state;

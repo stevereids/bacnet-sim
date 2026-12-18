@@ -125,7 +125,9 @@ What is taken from the EDE: device name/description, object names and descriptio
 binary and multi-state texts, present-value-default (start value), min/max (simulated AI range),
 hi/low limits (alarm limits, alarms stay disabled). Notification classes 1-3, a schedule and a
 trend log are added to every device. Settable, COV and vendor address columns are ignored.
-Any number of notification classes, schedules and trend logs in the EDE is kept (the engine supports any instance numbers); trend log n logs AI:n when it exists, else AV:n or BI:n, else the first point (change it in the web page). Object types the simulator does not have (calendar, loop, file, program, group, ...) are skipped with a warning. Test: `node tools/ede-to-state.test.js`.
+Any number of notification classes, schedules and trend logs in the EDE is kept (the engine supports any instance numbers); a trend log named after a point with a `_TL` (or `-TL`, ` TL`, `_Trend`) suffix logs that point, e.g. `564.C02.RT601_TL` logs `564.C02.RT601`; otherwise trend log n logs AI:n when it exists, else AV:n or BI:n, else the first point (change it in the web page). Object types the simulator does not have (calendar, loop, file, program, group, ...) are skipped with a warning. Test: `node tools/ede-to-state.test.js`.
+
+Comma- and semicolon-separated files are both read (the delimiter is detected; semicolon files may use decimal commas such as `21,5`), the `PROJECT_NAME` / `VERSION_OF_LAYOUT` ... header lines are skipped, and files in UTF-8 or Windows-1252 (common in European exports) keep their accented letters.
 
 Single-file EDE exports are handled on a best-effort basis: if no `...StateTexts.csv` / `...UnitTexts.csv` files
 are present, the script looks for the tables inside the EDE file itself (lines like `100,Stopped,Running` and
