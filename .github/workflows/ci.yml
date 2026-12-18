@@ -16,6 +16,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm test
+      - name: Program version matches package.json
+        run: node -e "const v=require('./package.json').version, m=require('fs').readFileSync('src/main.js','utf8').match(/const VERSION = '([^']+)'/)[1]; if (v!==m) { console.error('src/main.js VERSION '+m+' != package.json '+v); process.exit(1); }"
       - name: Generated files are up to date
         run: |
           node node-red/build-flow.js
