@@ -3,8 +3,10 @@
 The same simulator as the Node-RED flow (virtual BACnet router + BBMD/foreign devices, Who-Is/I-Am, ReadProperty(Multiple), WriteProperty,
 COV, simulation engine, intrinsic alarming with Notification Classes, web UI and admin API) packaged as **one `bacnet-sim.exe`** - no Node-RED, no install on the target PC.
 
+**Download:** the ready-built program is attached to every release - **[download bacnet-sim.exe (latest release)](https://github.com/stevereids/bacnet-sim/releases/latest/download/bacnet-sim.exe)**. Save it anywhere and go straight to *2. Run it*; you only need section 1 if you want to build it yourself.
+
 ---------------------------------------------------------------------------------------------------
-## 1. Build the .exe (once, on any Windows PC with internet access)
+## 1. Build the .exe yourself (optional - once, on any Windows PC with internet access)
 
 1. Install **Node.js 22 LTS** from <https://nodejs.org> (accept the defaults). Version 20.12 or newer works, 22 is recommended.
 2. Unzip this folder anywhere, e.g. `C:\bacnet-sim-standalone`.

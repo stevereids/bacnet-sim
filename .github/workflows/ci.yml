@@ -1,9 +1,12 @@
 name: CI
 on:
-  push: { branches: [main] }
+  push:
+    branches: [main]
+    tags: ['v*']          # pushing a tag like v1.2.0 publishes a GitHub Release
   pull_request:
-  release: { types: [published] }
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -28,8 +31,23 @@ jobs:
         run: node build.js
       - uses: actions/upload-artifact@v4
         with: { name: bacnet-sim-windows, path: dist/bacnet-sim.exe }
-      - name: Attach to the release
-        if: github.event_name == 'release'
-        shell: bash
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release upload "${{ github.event.release.tag_name }}" dist/bacnet-sim.exe --clobber
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows-exe
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: bacnet-sim-windows, path: dist }
+      - name: Publish the release with the exe and the PDF guide
+        env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ github.ref_name }}" }
+        run: |
+          FILES="dist/bacnet-sim.exe docs/BACnet-Sim-User-Guide.pdf"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" $FILES --clobber
+          else
+            gh release create "$TAG" $FILES --title "BACnet/IP Simulator $TAG" --generate-notes --latest
+          fi

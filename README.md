@@ -2,11 +2,22 @@
 
 A BACnet/IP device simulator for HVAC / BMS engineers. One process presents any number of simulated devices behind a **virtual BACnet router** on a single UDP port, and acts as a **BBMD** with a foreign device table, so remote tools can register and see the devices.
 
+## Download
+
+| | |
+|---|---|
+| **Windows program** | **[bacnet-sim.exe](https://github.com/stevereids/bacnet-sim/releases/latest/download/bacnet-sim.exe)** - latest release, one file, no install (64-bit Windows 10/11/Server) |
+| **User Guide (PDF)** | **[BACnet-Sim-User-Guide.pdf](https://github.com/stevereids/bacnet-sim/releases/latest/download/BACnet-Sim-User-Guide.pdf)** - also in the repo as [docs/BACnet-Sim-User-Guide.pdf](docs/BACnet-Sim-User-Guide.pdf) |
+| **Node-RED flow** | [bacnet-sim-flow.json](https://raw.githubusercontent.com/stevereids/bacnet-sim/main/node-red/bacnet-sim-flow.json) (right-click, Save link as) |
+| **All versions** | [Releases page](https://github.com/stevereids/bacnet-sim/releases) |
+
+Windows may show a SmartScreen warning because the exe is unsigned: click *More info* then *Run anyway*.
+
 Runs two ways, from the same source (`src/`):
 
 | | How | Docs |
 |---|---|---|
-| **Standalone Windows program** | `bacnet-sim.exe` (built by `build.bat` or GitHub Actions) | [docs/standalone.md](docs/standalone.md) |
+| **Standalone Windows program** | [download `bacnet-sim.exe`](https://github.com/stevereids/bacnet-sim/releases/latest/download/bacnet-sim.exe), or build it with `build.bat` | [docs/standalone.md](docs/standalone.md) |
 | **Node-RED flow** | import `node-red/bacnet-sim-flow.json` | [docs/node-red.md](docs/node-red.md) |
 | **New object types, import page, restart** | | [docs/objects-and-import.md](docs/objects-and-import.md) |
 
@@ -26,6 +37,12 @@ node build.js               # Windows: builds dist/bacnet-sim.exe (internet need
 node node-red/build-flow.js # regenerate the Node-RED flow after changing src/
 node tools/make-cli.js      # regenerate tools/ede-to-state.js after changing src/ede-core.js
 ```
+
+`bash tools/make-user-guide.sh` rebuilds `docs/BACnet-Sim-User-Guide.pdf` from the three Markdown docs (needs pandoc and Chrome); rerun it after editing `docs/`.
+
+## Making a release
+
+Bump `version` in `package.json`, then push a tag: `git tag v1.2.0 && git push origin v1.2.0`. CI runs the tests, builds the exe on Windows and publishes a GitHub Release with `bacnet-sim.exe` and the PDF guide attached, so the download links above always point to the newest one.
 
 ## Layout
 
