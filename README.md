@@ -7,7 +7,7 @@ A BACnet/IP device simulator for HVAC / BMS engineers. One process presents any 
 | | |
 |---|---|
 | **Windows program** | **[bacnet-sim.exe](https://github.com/stevereids/bacnet-sim/releases/latest/download/bacnet-sim.exe)** - latest release, one file, no install (64-bit Windows 10/11/Server) |
-| **User Guide (PDF)** | **[BACnet-Sim-User-Guide.pdf](https://github.com/stevereids/bacnet-sim/raw/main/docs/BACnet-Sim-User-Guide.pdf)** - 22 pages: setup, web page, API, alarms, trend logs and schedules, Windows service, EDE import, troubleshooting ([view on GitHub](docs/BACnet-Sim-User-Guide.pdf)) |
+| **User Guide (PDF)** | **[BACnet-Sim-User-Guide.pdf](https://github.com/stevereids/bacnet-sim/raw/main/docs/BACnet-Sim-User-Guide.pdf)** - 23 pages: setup, web page, API, alarms, trend logs and schedules, Windows service, EDE import, troubleshooting ([view on GitHub](docs/BACnet-Sim-User-Guide.pdf)) |
 | **Node-RED flow** | [bacnet-sim-flow.json](https://raw.githubusercontent.com/stevereids/bacnet-sim/main/node-red/bacnet-sim-flow.json) (right-click, Save link as) |
 | **All versions** | [Releases page](https://github.com/stevereids/bacnet-sim/releases) |
 
