@@ -7,7 +7,7 @@ A BACnet/IP device simulator for HVAC / BMS engineers. One process presents any 
 | | |
 |---|---|
 | **Windows program** | **[bacnet-sim.exe](https://github.com/stevereids/bacnet-sim/releases/latest/download/bacnet-sim.exe)** - latest release, one file, no install (64-bit Windows 10/11/Server) |
-| **User Guide (PDF)** | **[BACnet-Sim-User-Guide.pdf](https://github.com/stevereids/bacnet-sim/releases/latest/download/BACnet-Sim-User-Guide.pdf)** - also in the repo as [docs/BACnet-Sim-User-Guide.pdf](docs/BACnet-Sim-User-Guide.pdf) |
+| **User Guide (PDF)** | **[BACnet-Sim-User-Guide.pdf](https://github.com/stevereids/bacnet-sim/raw/main/docs/BACnet-Sim-User-Guide.pdf)** - 22 pages: setup, web page, API, alarms, trend logs and schedules, Windows service, EDE import, troubleshooting ([view on GitHub](docs/BACnet-Sim-User-Guide.pdf)) |
 | **Node-RED flow** | [bacnet-sim-flow.json](https://raw.githubusercontent.com/stevereids/bacnet-sim/main/node-red/bacnet-sim-flow.json) (right-click, Save link as) |
 | **All versions** | [Releases page](https://github.com/stevereids/bacnet-sim/releases) |
 
@@ -37,8 +37,6 @@ node build.js               # Windows: builds dist/bacnet-sim.exe (internet need
 node node-red/build-flow.js # regenerate the Node-RED flow after changing src/
 node tools/make-cli.js      # regenerate tools/ede-to-state.js after changing src/ede-core.js
 ```
-
-`bash tools/make-user-guide.sh` rebuilds `docs/BACnet-Sim-User-Guide.pdf` from the three Markdown docs (needs pandoc and Chrome); rerun it after editing `docs/`.
 
 ## Making a release
 
