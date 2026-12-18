@@ -58,4 +58,4 @@ build.js        bundles src/ and builds the Windows exe
 
 ## Status
 
-Tested here with the project's own BACnet client code (byte-level) and over real UDP/HTTP sockets. **Not yet verified:** the Windows exe on a real Windows machine, and interoperability with third-party BACnet tools for the newest object types. Please report anything a real tool rejects.
+Tested here with the project's own BACnet client code (byte-level) and over real UDP/HTTP sockets.  Tested with Siemens DesigoCC, Steve Reid's BACnet browser and YABE.  Runs on AWS servers and the foreign device connection allows connection between AWS servers on AWS VPCs.  EDE sources from Steve Reid's BACnet browser.
