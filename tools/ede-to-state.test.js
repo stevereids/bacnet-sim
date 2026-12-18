@@ -117,6 +117,29 @@ t('semicolon EDE (European exports): header lines, decimal comma, Windows-1252 t
     assert.strictEqual(o('TL', 0).src, 'AI:19', 'X.RT601_TL logs X.RT601'); assert.strictEqual(o('TL', 1).src, 'AI:19', 'no matching name: falls back to the first point');
   }
 });
+t('Siemens Desigo style EDE: -State-Texts / -Unit-Texts / -Object-Types files, unquoted line breaks, trend logs found by description', () => {
+  const dir = fs.mkdtempSync(path.join(tmp, 'desigo-')), w = (n, t, e) => fs.writeFileSync(path.join(dir, n), t, e || 'utf8');
+  w('Site-PXC1.csv', ['# Proposal_Engineering-Data-Exchange - B.I.G.-EU;;;;;;;;;;;;;;;;;', 'PROJECT_NAME;Site;;;;;;;;;;;;;;;;', 'VERSION_OF_LAYOUT;V2.2;;;;;;;;;;;;;;;;',
+    '#mandatory;mandatory;mandatory;mandatory;mandatory;optional;optional;optional;optional;optional;optional;optional;optional;optional;optional;optional;optional;optional',
+    '# keyname;device obj.-instance;object-name;object-type;object-instance;description;present-value-default;min-present-value;max-present-value;settable;supports COV;hi-limit;low-limit;state-text-reference;unit-code;vendor-specific-address;object-tag;object-tag-text',
+    "S:PXC1;5001;S'PXC1;8;5001;PXC1;;;;N;;;;;;;0;", "PXC1'RM1;5001;PXC1'RM1;200;3;Room 1;;;;N;;;;;;;59;",
+    "PXC1'RM1'AI1;5001;PXC1'RM1'AI1;0;1;01-TT-001;;-80;40;N;;;;;62;Fridge temperature;1;",
+    "PXC1'RM1'Alm;5001;PXC1'RM1'Alm;5;7;01-TT-001-LLAL;;;;Y;;;;50011;;Fridge temperature - Low Low", 'Action Alarm;9;',
+    "PXC1'RM1'Dsbl;5001;PXC1'RM1'Dsbl;5;8;01-TT-001-ALMD;;;;Y;;;;50012;;Fridge temperature #1 Alarms Disable", '(Rm 1) Temperature #1', 'Fridge temperature #1 Alarms Disable;9;',
+    "PXC1'RM1'HB;5001;PXC1'RM1'HB;2;3;HB-002;;-3.402822E+38;3.402822E+38;Y;;;;;95;Heartbeat;4;",
+    "PXC1'TND'TLog01;5001;PXC1'TND'TLog01;20;9;01-TT-001;;;;N;;;;;;Fridge temperature;18;", "PXC1'HB'Trend;5001;PXC1'HB'Trend;20;10;HB-002 Trend;;;;N;;;;;;Heartbeat trend;18;",
+    "PXC1'Blk;5001;PXC1'Blk;201;869;Block;;;;N;;;;;;;58;", ''].join('\r\n'));
+  w('Site-PXC1-State-Texts.csv', '#State Text Reference;;;;;;;\r\n#Reference Number;Text 1 or Inactive-Text ;Text 2 or Active-Text ;Text 3\r\n50011;Normal;Alarm;\r\n50012;Off;On;\r\n');
+  w('Site-PXC1-Unit-Texts.csv', '#Encoding of BACnet Engineering Units;\r\n#Code;Unit Text\r\n62;\u00b0C;\r\n', 'latin1');
+  w('Site-PXC1-Object-Types.csv', '#Encoding of BACnet Object Types;;;\r\n#Code;Object Type;;\r\n0;Analog input;\r\n201;Block object;\r\n');
+  const o2 = path.join(dir, 'out.json'), r = run([path.join(dir, 'Site-PXC1.csv'), '-o', o2]); assert.strictEqual(r.status, 0, r.stderr);
+  assert.ok(/line 9: a field ran over 2 lines/.test(r.stderr) && /line 11: a field ran over 3 lines/.test(r.stderr), r.stderr);
+  assert.ok(/1 object\(s\) of type 201 \(Block object\)/.test(r.stderr), r.stderr); assert.ok(!/state text reference/.test(r.stderr), 'state texts file found: ' + r.stderr);
+  assert.ok(!/row skipped/.test(r.stderr), r.stderr);
+  const d = load(o2).devices[0], o = (t, i) => d.objs.find(x => x.t === t && x.i === i);
+  assert.strictEqual(d.name, "S'PXC1"); assert.deepStrictEqual([o('BV', 7).inactiveText, o('BV', 7).activeText, o('BV', 8).activeText], ['Normal', 'Alarm', 'On']);
+  assert.strictEqual(o('AI', 1).units, 62); assert.strictEqual(o('TL', 9).src, 'AI:1', 'TLog01 logs the point with its description'); assert.strictEqual(o('TL', 10).src, 'AV:3', '"HB-002 Trend" logs HB-002');
+});
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edesim-')), state = path.join(dir, 'bacnet-sim-state.json'); fs.copyFileSync(out.replace('sample.json', 'sample.json'), state);
   run([sample, '-o', state, '--force', '-q']);

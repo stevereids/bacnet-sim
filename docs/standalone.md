@@ -129,6 +129,8 @@ Any number of notification classes, schedules and trend logs in the EDE is kept 
 
 Comma- and semicolon-separated files are both read (the delimiter is detected; semicolon files may use decimal commas such as `21,5`), the `PROJECT_NAME` / `VERSION_OF_LAYOUT` ... header lines are skipped, and files in UTF-8 or Windows-1252 (common in European exports) keep their accented letters.
 
+Siemens Desigo exports work too: the texts files may be named `<name>-State-Texts.csv` / `<name>-Unit-Texts.csv`, an optional `<name>-Object-Types.csv` supplies the names of Siemens-specific object types in the "not supported" warnings (Hierarchy, Block object ... are skipped), descriptions that run over several lines without quotes are joined back into their row, and a trend log whose description equals a point's description (optionally with ` Trend` added) logs that point.
+
 Single-file EDE exports are handled on a best-effort basis: if no `...StateTexts.csv` / `...UnitTexts.csv` files
 are present, the script looks for the tables inside the EDE file itself (lines like `100,Stopped,Running` and
 `62,°C`, with or without a `#State Text Reference` / `#Unit Texts` heading above them), accepts units written

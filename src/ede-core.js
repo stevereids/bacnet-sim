@@ -36,7 +36,23 @@ function parse(text, warn) {
   let delim = guessDelim(lines.filter(l => l.trim() && l.trim()[0] !== '#').slice(0, 20).join('\n'));   // whole-file guess (semicolon in many European exports); the "# keyname" line confirms it
   const embedded = { state: new Map(), unit: new Map() }; let section = null;   // single-file EDE: texts tables inside the same file
   const isObjRow = f => { const t = f[cols.type] === undefined ? '' : f[cols.type].trim(); return /^\d+$/.test(t) || TYPE_NAMES[t.toLowerCase()] !== undefined; };
-  lines.forEach((raw, n) => {
+  // Some exports (e.g. Siemens Desigo) leave line breaks inside a description unquoted, so one row is split over several lines.
+  // A row with fewer fields than the header, followed by a line that is neither a row, a comment nor a texts-table line, is joined to it.
+  const hdr = lines.find(l => /^\s*#\s*keyname/i.test(l)), H = hdr ? splitLine(hdr.replace(/^\s*#\s*/, ''), guessDelim(hdr)).length : 0;
+  const looksRow = l => { const f = splitLine(l, delim); return f.length >= 5 && /^\d+$/.test(f[1].trim()) && /^\d+$/.test(f[4].trim()); };
+  const joined = [];
+  for (let i = 0; i < lines.length; i++) {
+    let l = lines[i]; const start = i;
+    if (H && l.trim() && l.trim()[0] !== '#' && looksRow(l))
+      while (i + 1 < lines.length && (splitLine(l, delim).length < H || (l.match(/"/g) || []).length % 2)) {
+        const nx = lines[i + 1], nt = nx.trim();
+        if (!nt || nt[0] === '#' || looksRow(nx) || /^\d+$/.test(splitLine(nx, delim)[0].trim())) break;
+        l += ((l.match(/"/g) || []).length % 2 ? '\n' : ' ') + nx; i++;
+      }
+    if (i > start) warn('line ' + (start + 1) + ': a field ran over ' + (i - start + 1) + ' lines (unquoted line break) - joined into one row');
+    joined.push([l, start]);
+  }
+  joined.forEach(([raw, n]) => {
     if (!raw.trim()) return;
     if (raw.trim()[0] === '#') {
       const body = raw.replace(/^\s*#\s*/, '');
@@ -241,7 +257,7 @@ function convert(rows, stateTexts, unitTexts, opt, warn) {
   if (badStates.size) warn('state text reference(s) not recognised, default texts used: ' + [...badStates].map(x => '"' + x + '"').join(', '));
   if (unknownUnits.size) warn('unit code(s) ' + [...unknownUnits].sort((a, b) => a - b).join(', ') + ' are not in the unit texts (they are kept as numbers)');
   if (missingStates.size) warn('state text reference(s) ' + [...missingStates].sort((a, b) => a - b).join(', ') + ' are not defined (no state texts file or embedded table has them) - default texts used');
-  for (const ty of Object.keys(skipped)) warn(skipped[ty] + ' object(s) of type ' + ty + ' are not supported by the simulator and were skipped');
+  for (const ty of Object.keys(skipped)) { const nm = opt.typeNames && opt.typeNames.get(Number(ty)); warn(skipped[ty] + ' object(s) of type ' + ty + (nm ? ' (' + nm + ')' : '') + ' are not supported by the simulator and were skipped'); }
 
   // devices -> state file
   const list = [...devices.values()]; if (!list.length) throw new Error('no devices found in the EDE file');
@@ -260,10 +276,14 @@ function convert(rows, stateTexts, unitTexts, opt, warn) {
     const pts = objs.filter(o => ['AI', 'AO', 'AV', 'BI', 'BO', 'BV', 'MSI', 'MSO', 'MSV'].includes(o.t)).sort((a, b) => ORDER.indexOf(a.t) - ORDER.indexOf(b.t) || a.i - b.i);
     const src = ['AI:1', 'AV:1', 'BI:1'].find(k => objs.some(o => o.t + ':' + o.i === k)) || (pts[0] ? pts[0].t + ':' + pts[0].i : '');
     if (!objs.some(o => o.t === 'TL')) objs.push(gen(mkTL(1, src)));
-    else for (const o of objs) if (o.t === 'TL' && !o.src) {   // EDE trend logs have no source: a name like "<point name>_TL" logs that point,
+    else for (const o of objs) if (o.t === 'TL' && !o.src) {   // EDE trend logs have no source: a name like "<point name>_TL" logs that point, one with the same description as a point logs it,
       const base = String(o.name || '').replace(/[\s._-]*(TL|TrendLog|Trend|Log)$/i, '');   // else TL n logs AI:n (else AV:n, BI:n), else the first point
-      const byName = base && base !== o.name && objs.find(x => x !== o && !['TL', 'NC', 'SCH', 'CAL', 'EE'].includes(x.t) && x.name === base);
-      o.src = byName ? byName.t + ':' + byName.i : ['AI', 'AV', 'BI'].map(t => t + ':' + o.i).find(k => objs.some(x => x.t + ':' + x.i === k)) || src;
+      const isPt = x => ['AI', 'AO', 'AV', 'BI', 'BO', 'BV', 'MSI', 'MSO', 'MSV'].includes(x.t);
+      const byName = base && base !== o.name && objs.find(x => isPt(x) && x.name === base);
+      const dsc = o._x && o._x.desc && o.desc ? [o.desc, o.desc.replace(/[\s._-]*(TL|TrendLog|Trend|Log)$/i, '')] : [];
+      const byDesc = !byName && dsc.length && (pts.find(x => x.desc === dsc[0]) || (dsc[1] && dsc[1] !== dsc[0] && pts.find(x => x.desc === dsc[1])));   // Siemens Desigo: the trend log's description is its point's description
+      const hit = byName || byDesc;
+      o.src = hit ? hit.t + ':' + hit.i : ['AI', 'AV', 'BI'].map(t => t + ':' + o.i).find(k => objs.some(x => x.t + ':' + x.i === k)) || src;
     }
     objs.sort((a, b) => ORDER.indexOf(a.t) - ORDER.indexOf(b.t) || a.i - b.i);
     return { inst: d.inst, name: d.name, desc: d.desc, vendorId: opt.vendorId, vendorName: 'Node-RED BACnet Simulator', model: 'NR-BACSIM-1', fw: '1.0.0', appVer: '1.0.0', dbRev: 1, mac, objs };
@@ -274,10 +294,11 @@ function convert(rows, stateTexts, unitTexts, opt, warn) {
 // ---------------------------------------------------------------------------------------------- whole upload
 // files = [{name, text}] - the EDE file and, optionally, its state texts and unit texts files (any order). Returns {state, warnings, info}.
 function classify(files) {
-  const r = { main: null, state: null, unit: null };
+  const r = { main: null, state: null, unit: null, types: null };
   for (const f of files) {
     const n = String(f.name || '').toLowerCase(), txt = String(f.text || '');
-    if (/statetexts?\b|state[-_ ]?texts?/.test(n) && !r.state) r.state = f;
+    if (/object[-_ ]?types?/.test(n) && !r.types) r.types = f;      // e.g. <name>-Object-Types.csv: only used for type names in warnings
+    else if (/statetexts?\b|state[-_ ]?texts?/.test(n) && !r.state) r.state = f;
     else if (/unit[-_ ]?texts?/.test(n) && !r.unit) r.unit = f;
     else if (!r.main) r.main = f;
     else if (txt.length > r.main.text.length) { r.main = f; }
@@ -291,8 +312,9 @@ function build(files, opt, warnFn) {
   const merge = (x, y) => { const m = new Map(x); if (y) for (const [k, v] of y) m.set(k, v); return m; };
   const stateTexts = merge(emb.state, c.state ? parseTable(c.state.text) : null), unitTexts = merge(emb.unit, c.unit ? parseTable(c.unit.text) : null);
   if (emb.state.size || emb.unit.size) warn('texts found inside the EDE file: ' + emb.state.size + ' state text reference(s), ' + emb.unit.size + ' unit(s)');
-  const state = convert(rows, stateTexts, unitTexts, opt, warn);
-  return { state, warnings, info: { main: c.main.name, stateTexts: c.state ? c.state.name : null, unitTexts: c.unit ? c.unit.name : null, rows: rows.length } };
+  const typeNames = new Map(); if (c.types) for (const [k, v] of parseTable(c.types.text)) if (typeof k === 'number' && v[0]) typeNames.set(k, v[0].trim());
+  const state = convert(rows, stateTexts, unitTexts, Object.assign({}, opt, { typeNames }), warn);
+  return { state, warnings, info: { main: c.main.name, stateTexts: c.state ? c.state.name : null, unitTexts: c.unit ? c.unit.name : null, objectTypes: c.types ? c.types.name : null, rows: rows.length } };
 }
 
   return { parse, parseTable, convert, build, classify, TYPES, ORDER };

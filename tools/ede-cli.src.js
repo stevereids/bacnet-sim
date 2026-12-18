@@ -7,9 +7,9 @@ const HELP = `ede-to-state ${VERSION} - create a simulator state file from a BAC
 Usage:  node ede-to-state.js <ede.csv> [options]
 
   -o, --out <file>         output file (default: <ede name>-state.json beside the input)
-      --state-texts <f>    state texts file   (default: <ede name>StateTexts.csv beside the input; optional -
+      --state-texts <f>    state texts file   (default: <ede name>StateTexts.csv or <ede name>-State-Texts.csv beside the input; optional -
                              a single-file EDE with the texts inside it, or written in the columns, works too)
-      --unit-texts <f>     unit texts file    (default: <ede name>UnitTexts.csv; optional)
+      --unit-texts <f>     unit texts file    (default: <ede name>UnitTexts.csv or -Unit-Texts.csv; optional)
       --network <n>        virtual BACnet network number, 1-65534 (default 1000)
       --mac <list>         virtual MAC per device, e.g. 1001=5,1002=6 (others get the lowest free number from 1)
       --sim <mode>         default | static   (default: default)
@@ -63,7 +63,13 @@ function main(argv) {
   const input = path.resolve(a._[0]);
   if (!fs.existsSync(input)) fail('file not found: ' + input);
   const base = input.replace(/\.csv$/i, '');
-  const stFile = a.stateTexts ? path.resolve(a.stateTexts) : base + 'StateTexts.csv', unFile = a.unitTexts ? path.resolve(a.unitTexts) : base + 'UnitTexts.csv';
+  const sib = re => {                                     // <name>StateTexts.csv, <name>-State-Texts.csv, <name>_StateTexts.csv ...
+    const dir = path.dirname(input), stem = path.basename(base).toLowerCase();
+    const f = fs.readdirSync(dir).find(x => x.toLowerCase().startsWith(stem) && re.test(x.slice(stem.length).toLowerCase()) && /\.(csv|txt)$/i.test(x));
+    return path.join(dir, f || path.basename(base) + 'none');
+  };
+  const stFile = a.stateTexts ? path.resolve(a.stateTexts) : sib(/^[-_ ]?state[-_ ]?texts?\./), unFile = a.unitTexts ? path.resolve(a.unitTexts) : sib(/^[-_ ]?unit[-_ ]?texts?\./);
+  const tyFile = sib(/^[-_ ]?object[-_ ]?types?\./);
   const out = path.resolve(a.out || base + '-state.json');
   if (fs.existsSync(out) && !a.force) fail(out + ' already exists - give another name with -o, or use --force to overwrite it');
   if (a.stateTexts && !fs.existsSync(stFile)) fail('state texts file not found: ' + stFile);
@@ -76,6 +82,7 @@ function main(argv) {
   const files = [{ name: path.basename(input), text: rd(input) }];
   if (fs.existsSync(stFile)) files.push({ name: 'x_StateTexts.csv', text: rd(stFile) });     // the names only tell the converter which file is which
   if (fs.existsSync(unFile)) files.push({ name: 'x_UnitTexts.csv', text: rd(unFile) });
+  if (fs.existsSync(tyFile)) files.push({ name: 'x_ObjectTypes.csv', text: rd(tyFile) });
   let r;
   try { r = EDE.build(files, a, a.quiet ? null : m => console.error('warning: ' + m)); } catch (e) { fail(e.message); }
   const state = r.state;
