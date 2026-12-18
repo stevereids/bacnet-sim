@@ -102,6 +102,9 @@ const rp = (inv, oid, pid) => B.apdu.confirmedReq(inv, 12, Buffer.concat([E.objI
 
     // --- import page, EDE import over HTTP, clear, restart persistence
     srv = await start();
+    r = await web('GET', '/bacnet-sim/sim'); assert.strictEqual(r.status, 200); assert.ok(/Simulation settings/.test(r.text)); assert.ok(/text\/html/.test(r.headers['content-type']));
+    r = await web('POST', '/bacnet-sim/api/override', { deviceInstance: 1001, object: 'AI:2', sim: { mode: 'ramp', min: 10, max: 20, rate: 2 } }); assert.strictEqual(r.status, 200, r.text);
+    r = await web('GET', '/bacnet-sim/api/objects?device=1001'); assert.strictEqual(r.json.find(o => o.k === 'AI:2').sim, 'ramp'); ok('simulation page served; sim settings change over the API');
     r = await web('GET', '/bacnet-sim/import'); assert.strictEqual(r.status, 200); assert.ok(/EDE import/.test(r.text)); assert.ok(/text\/html/.test(r.headers['content-type']));
     const sd = path.join(__dirname, '..', 'tools', 'sample'), ff = ['site_ede.csv', 'site_edeStateTexts.csv', 'site_edeUnitTexts.csv'].map(f => ({ name: f, text: fs.readFileSync(path.join(sd, f), 'latin1') }));
     r = await web('POST', '/bacnet-sim/api/ede-import', { files: ff, mode: 'replace' }); assert.strictEqual(r.status, 200, r.text); assert.strictEqual(r.json.restarted, true);

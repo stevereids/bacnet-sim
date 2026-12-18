@@ -1,0 +1,292 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BACnet/IP Simulator - simulation settings</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--fg:#1d2330;--mut:#667085;--line:#d9dde4;--acc:#1f6feb;--acc2:#1f6feb1a;--ok:#1a7f37;--warn:#b35900;--bad:#c62828;--chip:#eef1f5}
+@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1c2027;--fg:#e6e9ef;--mut:#98a2b3;--line:#303744;--acc:#4c8dff;--acc2:#4c8dff22;--ok:#3fb950;--warn:#e3a33b;--bad:#ff6b6b;--chip:#262c36}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg)}
+header{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+header h1{font-size:17px;margin:0 8px 0 0;font-weight:650}a{color:var(--acc)}
+input,select,button,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:4px 8px}
+input[type=checkbox]{padding:0;width:15px;height:15px;vertical-align:middle;accent-color:var(--acc)}
+button{cursor:pointer}button:hover{border-color:var(--acc)}button.pri{background:var(--acc);border-color:var(--acc);color:#fff}button:disabled{opacity:.5;cursor:default}
+.mut{color:var(--mut)}.sp{flex:1}#conn{font-size:12px}#conn.ok::before{content:"\25CF ";color:var(--ok)}#conn.bad::before{content:"\25CF ";color:var(--bad)}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 16px}
+.chips{display:flex;gap:4px;flex-wrap:wrap}.chips button{border-radius:14px;padding:2px 10px;background:var(--chip);border-color:transparent;font-size:13px}.chips button.on{background:var(--acc);color:#fff}
+main{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:14px;padding:0 16px 16px}@media (max-width:980px){main{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px}
+.tw{overflow:auto;max-height:calc(100vh - 150px)}table{border-collapse:collapse;width:100%}
+th,td{padding:6px 8px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}th{position:sticky;top:0;background:var(--card);font-size:12px;color:var(--mut);font-weight:600;z-index:1}
+tbody tr{cursor:pointer}tbody tr:hover{background:var(--acc2)}tbody tr.sel{background:var(--acc2);box-shadow:inset 3px 0 var(--acc)}
+td.v{font-variant-numeric:tabular-nums;text-align:right}td.nm{max-width:260px;overflow:hidden;text-overflow:ellipsis}td.set{font-size:12px;color:var(--mut);max-width:260px;overflow:hidden;text-overflow:ellipsis}
+.mode{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:var(--chip)}
+.m-sine{background:#1f6feb26;color:var(--acc)}.m-ramp{background:#8250df26;color:#a371f7}.m-random{background:#bf870026;color:var(--warn)}.m-toggle{background:#1a7f3726;color:var(--ok)}.m-follow{background:#0e8a9926;color:#20a4b5}
+.fl{display:inline-block;font-size:11px;padding:0 5px;border-radius:4px;margin-right:3px;border:1px solid}.f-oos{color:var(--warn)}.f-fault,.f-alarm,.f-ev{color:var(--bad)}.f-cmd{color:var(--mut)}
+aside{align-self:start;position:sticky;top:62px;max-height:calc(100vh - 76px);overflow:auto}
+.sec{padding:12px 14px;border-bottom:1px solid var(--line)}.sec:last-child{border-bottom:0}.sec h3{margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)}
+.big{font-size:26px;font-weight:650;font-variant-numeric:tabular-nums}.grid{display:grid;grid-template-columns:auto 1fr;gap:6px 10px;align-items:center}.grid input,.grid select{width:100%}
+.modes{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:10px}.modes button{border-radius:6px;font-size:13px}.modes button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.note{font-size:12px;color:var(--mut);margin:8px 0 0}.note.w{color:var(--warn)}.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px}
+#spark{width:100%;height:100px;display:block;margin-top:6px}.pa{display:grid;grid-template-columns:repeat(8,1fr);gap:3px;margin-top:6px}.pa div{font-size:11px;text-align:center;border:1px solid var(--line);border-radius:4px;padding:2px 0}.pa div.on{border-color:var(--acc);background:var(--acc2)}.pa div.win{background:var(--acc);color:#fff}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);padding:8px 14px;border-radius:8px;background:var(--fg);color:var(--bg);opacity:0;transition:opacity .2s;pointer-events:none;z-index:9;max-width:90vw}#toast.show{opacity:.95}#toast.err{background:var(--bad);color:#fff}
+.empty{padding:30px;text-align:center;color:var(--mut)}
+</style></head><body>
+<header>
+ <h1>Simulation settings</h1>
+ <label>Device <select id="dev"></select></label>
+ <span id="devinfo" class="mut"></span>
+ <span class="sp"></span>
+ <span id="conn" class="mut">connecting</span>
+ <button id="refresh" title="Reload the settings from the simulator">Refresh</button>
+ <a id="back" href="../bacnet-sim">Main page</a>
+</header>
+<div class="bar">
+ <input id="q" type="search" placeholder="Filter by object or name" style="width:220px">
+ <div class="chips" id="types"></div>
+ <select id="fmode"><option value="">Any mode</option><option>sine</option><option>ramp</option><option>random</option><option>toggle</option><option>follow</option><option value="static">static / none</option></select>
+ <label class="mut"><input type="checkbox" id="others"> other object types</label>
+ <span class="sp"></span><span id="count" class="mut"></span>
+</div>
+<main>
+ <div class="card tw"><table><thead><tr><th><input type="checkbox" id="all" title="Select all shown"></th><th>Object</th><th>Name</th><th style="text-align:right">Value</th><th>Mode</th><th>Settings</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table><div id="none" class="empty" hidden>No objects match.</div></div>
+ <aside class="card" id="ed"><div class="empty">Select an object to inspect and change its simulation.</div></aside>
+</main>
+<div id="toast"></div>
+<script>
+'use strict';
+const API = location.pathname.replace(/\/+$/, '').replace(/\/sim$/, '') + '/api/';
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const AN = ['AI', 'AO', 'AV'], BIN = ['BI', 'BO', 'BV'], MS = ['MSI', 'MSO', 'MSV'], POINT = AN.concat(BIN, MS);
+const kindOf = k => { const t = k.split(':')[0]; return AN.includes(t) ? 'an' : BIN.includes(t) ? 'bin' : MS.includes(t) ? 'ms' : 'other'; };
+const UNITS = { 2: 'mA', 3: 'A', 5: 'V', 18: 'Wh', 19: 'kWh', 27: 'Hz', 28: 'g/kg', 29: '%RH', 31: 'm', 47: 'W', 48: 'kW', 53: 'Pa', 54: 'kPa', 55: 'bar', 62: '\u00B0C', 63: 'K', 64: '\u00B0F', 71: 'h', 72: 'min', 73: 's', 74: 'm/s', 80: 'm\u00B3', 82: 'L', 84: 'cfm', 85: 'm\u00B3/s', 87: 'L/s', 88: 'L/min', 95: '', 96: 'ppm', 98: '%', 104: 'rpm', 135: 'm\u00B3/h', 136: 'L/h' };
+const EV = ['normal', 'fault', 'offnormal', 'high-limit', 'low-limit'];
+const MODES = { an: ['static', 'sine', 'ramp', 'random', 'follow'], bin: ['static', 'toggle', 'random', 'follow'], ms: ['static', 'random', 'follow'] };
+const HELP = {
+ static: 'No simulation: the value stays where it is until written (by you or a BACnet client).',
+ sine: 'Smooth wave between min and max. Phase (radians) offsets objects that share a period; noise adds random jitter of that total size.',
+ ramp: 'Climbs from min to max at the rate (units per second), then back down, continuously.',
+ random: { an: 'Random walk between min and max, moving up to the step size each second (default step is 5% of the range).', bin: 'Picks active or inactive at random every period.', ms: 'Picks a random state every period.' },
+ toggle: 'Flips between active and inactive every period.',
+ follow: { an: 'Tracks another object: target = source \u00D7 gain + offset, approached with a first-order lag (seconds).', bin: 'Copies another object after the delay (seconds), optionally inverted - e.g. a status following a command.', ms: 'Copies another object\u2019s state after the delay (seconds).' }
+};
+// parameter fields: key, label, default shown as placeholder, kinds it applies to, modes
+const FIELDS = [
+ { k: 'min', l: 'Min', d: 0, m: ['sine', 'ramp', 'random'], kinds: ['an'] },
+ { k: 'max', l: 'Max', d: 100, m: ['sine', 'ramp', 'random'], kinds: ['an'] },
+ { k: 'period', l: 'Period (s)', d: 600, m: ['sine'], kinds: ['an'] },
+ { k: 'phase', l: 'Phase (rad)', d: 0, m: ['sine'], kinds: ['an'] },
+ { k: 'noise', l: 'Noise', d: 0, m: ['sine'], kinds: ['an'] },
+ { k: 'rate', l: 'Rate (/s)', d: 1, m: ['ramp'], kinds: ['an'] },
+ { k: 'step', l: 'Step', d: '5% of range', m: ['random'], kinds: ['an'] },
+ { k: 'period', l: 'Period (s)', d: 30, m: ['random', 'toggle'], kinds: ['bin', 'ms'] },
+ { k: 'source', l: 'Source object', m: ['follow'], kinds: ['an', 'bin', 'ms'], src: true },
+ { k: 'gain', l: 'Gain', d: 1, m: ['follow'], kinds: ['an'] },
+ { k: 'offset', l: 'Offset', d: 0, m: ['follow'], kinds: ['an'] },
+ { k: 'lag', l: 'Lag (s)', d: 5, m: ['follow'], kinds: ['an'] },
+ { k: 'delay', l: 'Delay (s)', d: 0, m: ['follow'], kinds: ['bin', 'ms'] },
+ { k: 'invert', l: 'Invert', m: ['follow'], kinds: ['bin'], bool: true }
+];
+const st = { dev: null, devs: [], objs: [], cfg: {}, sel: null, checked: new Set(), hist: {}, type: '', mode: null, dirty: false };
+
+function toast(t, err) { const e = $('toast'); e.textContent = t; e.className = 'show' + (err ? ' err' : ''); clearTimeout(toast.t); toast.t = setTimeout(() => e.className = '', err ? 5000 : 2200); }
+async function call(cmd, body) {
+ const r = await fetch(API + cmd, body === undefined ? { cache: 'no-store' } : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+ let j; try { j = await r.json(); } catch (e) { throw new Error('HTTP ' + r.status); }
+ if (!r.ok || (j && j.error)) throw new Error(j && j.error || 'HTTP ' + r.status);
+ return j;
+}
+const fmtNum = v => typeof v === 'number' ? (Math.abs(v) >= 1000 ? v.toFixed(0) : String(Math.round(v * 100) / 100)) : v == null ? '-' : String(v);
+function fmtVal(k, v) {
+ const c = st.cfg[k] || {}, kind = kindOf(k);
+ if (v == null) return '-';
+ if (kind === 'bin') return v ? (c.activeText || 'Active') : (c.inactiveText || 'Inactive');
+ if (kind === 'ms') { const t = c.stateText && c.stateText[v - 1]; return t ? v + ' ' + t : String(v); }
+ const u = UNITS[c.units]; return fmtNum(v) + (u ? ' ' + u : '');
+}
+function simText(o) {
+ const s = (st.cfg[o.k] || {}).sim; if (!s || !s.mode || s.mode === 'static') return '';
+ const f = n => fmtNum(Number(n));
+ switch (s.mode) {
+  case 'sine': return f(s.min ?? 0) + '\u2026' + f(s.max ?? 100) + ', ' + (s.period || 600) + ' s' + (s.noise ? ', noise ' + s.noise : '');
+  case 'ramp': return f(s.min ?? 0) + '\u2026' + f(s.max ?? 100) + ' at ' + (s.rate ?? 1) + '/s';
+  case 'random': return kindOf(o.k) === 'an' ? f(s.min ?? 0) + '\u2026' + f(s.max ?? 100) + (s.step != null ? ' step ' + s.step : '') : 'every ' + (s.period || 30) + ' s';
+  case 'toggle': return 'every ' + (s.period || 30) + ' s';
+  case 'follow': return '\u2190 ' + (s.source || '?') + (kindOf(o.k) === 'an' ? (s.gain != null && s.gain !== 1 ? ' \u00D7' + s.gain : '') + (s.offset ? ' +' + s.offset : '') + ', lag ' + (s.lag || 5) + ' s' : (s.delay ? ', ' + s.delay + ' s delay' : '') + (s.invert ? ', inverted' : ''));
+ }
+ return '';
+}
+const modeOf = o => o.sim === 'none' ? 'static' : o.sim;
+
+// ------------------------------------------------------------ data
+async function loadDevices() {
+ const s = await call('state'); st.devs = s.devices;
+ const sel = $('dev'), want = st.dev ?? (location.hash.match(/^#(\d+)/) || [])[1];
+ sel.innerHTML = s.devices.map(d => '<option value="' + d.inst + '">' + d.inst + ' \u2013 ' + esc(d.name) + '</option>').join('');
+ if (!s.devices.length) { sel.innerHTML = '<option>(no devices)</option>'; st.dev = null; return; }
+ st.dev = s.devices.some(d => String(d.inst) === String(want)) ? Number(want) : s.devices[0].inst; sel.value = st.dev;
+}
+async function loadConfig() {
+ if (st.dev == null) { st.cfg = {}; return; }
+ const c = await call('config'), d = (c.devices || []).find(x => x.inst === st.dev); st.cfg = {};
+ if (d) { for (const o of d.objs) st.cfg[o.t + ':' + o.i] = o; const di = st.devs.find(x => x.inst === st.dev); $('devinfo').textContent = 'MAC ' + d.mac + (di ? ', ' + di.objects + ' objects' : ''); }
+}
+async function poll() {
+ if (st.dev == null) { render(); return; }
+ try {
+  const dev = st.dev, objs = await call('objects?device=' + dev); if (dev !== st.dev) return;
+  st.objs = objs; const now = Date.now();
+  for (const o of objs) { if (typeof o.value !== 'number') continue; const h = st.hist[o.k] || (st.hist[o.k] = []); h.push([now, o.value]); while (h.length && now - h[0][0] > 300000) h.shift(); }
+  $('conn').className = 'ok'; $('conn').textContent = 'live';
+  render(); renderLive();
+ } catch (e) { $('conn').className = 'bad'; $('conn').textContent = e.message === 'Failed to fetch' ? 'simulator not reachable' : e.message; }
+}
+async function selectDevice(inst) {
+ st.dev = inst; st.sel = null; st.checked.clear(); st.hist = {}; st.objs = []; history.replaceState(null, '', '#' + inst);
+ await loadConfig(); renderEditor(); await poll();
+}
+
+// ------------------------------------------------------------ list
+function shown() {
+ const q = $('q').value.trim().toLowerCase(), fm = $('fmode').value, oth = $('others').checked;
+ return st.objs.filter(o => {
+  const t = o.k.split(':')[0];
+  if (!POINT.includes(t) && !oth) return false;
+  if (st.type && t !== st.type) return false;
+  if (fm && modeOf(o) !== fm) return false;
+  return !q || o.k.toLowerCase().includes(q) || String(o.name).toLowerCase().includes(q);
+ });
+}
+function render() {
+ const list = shown(); $('count').textContent = list.length + ' of ' + st.objs.length + ' objects' + (st.checked.size ? ', ' + st.checked.size + ' ticked' : '');
+ $('none').hidden = list.length > 0;
+ $('rows').innerHTML = list.map(o => {
+  const m = modeOf(o), point = POINT.includes(o.k.split(':')[0]), ev = o.ev ? EV[o.ev] || o.ev : '';
+  const flags = (o.commandable ? '<span class="fl f-cmd" title="Commandable: the value comes from the priority array">cmd</span>' : '') + (o.oos ? '<span class="fl f-oos">OOS</span>' : '') + (o.fault ? '<span class="fl f-fault">fault</span>' : '') + (o.alarm ? '<span class="fl f-alarm">alarm</span>' : '') + (ev ? '<span class="fl f-ev">' + esc(ev) + '</span>' : '');
+  return '<tr data-k="' + esc(o.k) + '" class="' + (o.k === st.sel ? 'sel' : '') + '"><td>' + (point ? '<input type="checkbox" data-c="' + esc(o.k) + '"' + (st.checked.has(o.k) ? ' checked' : '') + '>' : '') + '</td><td>' + esc(o.k) + '</td><td class="nm" title="' + esc(o.name) + '">' + esc(o.name) + '</td><td class="v">' + esc(point ? fmtVal(o.k, o.value) : fmtNum(o.value)) + '</td><td><span class="mode m-' + esc(m) + '">' + esc(m) + '</span></td><td class="set">' + esc(point ? simText(o) : '') + '</td><td>' + flags + '</td></tr>';
+ }).join('');
+ $('all').checked = list.length > 0 && list.filter(o => POINT.includes(o.k.split(':')[0])).every(o => st.checked.has(o.k));
+}
+$('rows').addEventListener('click', e => {
+ const c = e.target.closest('input[data-c]'); if (c) { c.checked ? st.checked.add(c.dataset.c) : st.checked.delete(c.dataset.c); render(); renderBulk(); return; }
+ const tr = e.target.closest('tr[data-k]'); if (!tr) return;
+ if (st.dirty && tr.dataset.k !== st.sel && !confirm('Discard the unapplied changes to ' + st.sel + '?')) return;
+ st.sel = tr.dataset.k; st.dirty = false; history.replaceState(null, '', '#' + st.dev + '/' + st.sel); render(); renderEditor();
+});
+$('all').onchange = e => { for (const o of shown()) if (POINT.includes(o.k.split(':')[0])) e.target.checked ? st.checked.add(o.k) : st.checked.delete(o.k); render(); renderBulk(); };
+$('types').innerHTML = ['', ...POINT].map(t => '<button data-t="' + t + '"' + (t === '' ? ' class="on"' : '') + '>' + (t || 'All') + '</button>').join('');
+$('types').onclick = e => { const b = e.target.closest('button'); if (!b) return; st.type = b.dataset.t; [...$('types').children].forEach(x => x.classList.toggle('on', x === b)); render(); };
+['q', 'fmode', 'others'].forEach(id => $(id).addEventListener('input', render));
+$('dev').onchange = () => { if (!st.dirty || confirm('Discard the unapplied changes?')) { st.dirty = false; selectDevice(Number($('dev').value)); } else $('dev').value = st.dev; };
+$('refresh').onclick = async () => { try { await loadDevices(); await loadConfig(); st.dirty = false; await poll(); renderEditor(); toast('Reloaded from the simulator'); } catch (e) { toast(e.message, true); } };
+
+// ------------------------------------------------------------ editor
+function cur() { return st.objs.find(o => o.k === st.sel); }
+function renderEditor() {
+ const ed = $('ed'), o = cur(), c = st.cfg[st.sel];
+ if (!st.sel || !c) { ed.innerHTML = '<div class="empty">Select an object to inspect and change its simulation.</div>'; renderBulk(); return; }
+ const kind = kindOf(st.sel), s = c.sim || { mode: 'static' };
+ let h = '<div class="sec"><div class="mut" style="font-size:12px">' + esc(st.sel) + (c.desc ? ' \u00B7 ' + esc(c.desc) : '') + '</div><div style="font-weight:600;margin:2px 0 6px">' + esc(c.name) + '</div><div class="big" id="lv">' + esc(o ? fmtVal(st.sel, o.value) : '-') + '</div><svg id="spark" preserveAspectRatio="none"></svg><div class="mut" style="font-size:11px" id="sparkinfo"></div></div>';
+ if (kind === 'other') {
+  h += '<div class="sec"><p class="note">This object type has no value simulation here. Configure it on the <a href="../bacnet-sim">main page</a> (trend logs, schedules, notification classes and the additional object types have their own sections there).</p></div>';
+  ed.innerHTML = h; renderLive(); renderBulk(); return;
+ }
+ st.mode = s.mode && MODES[kind].includes(s.mode) ? s.mode : 'static';
+ if (c.pa) h += '<div class="sec"><h3>Simulation</h3><p class="note" style="margin:0">Commandable output: the engine does not simulate it. Its value comes from the priority array, written below or by a BACnet client. To make a feedback point track it, give that input a <b>follow</b> simulation with this object as the source.</p></div>';
+ else h += '<div class="sec"><h3>Simulation</h3><div class="modes" id="modes">' + MODES[kind].map(m => '<button data-m="' + m + '"' + (m === st.mode ? ' class="on"' : '') + '>' + m + '</button>').join('') + '</div><div id="params"></div><p class="note" id="mhelp"></p><p class="note w" id="mwarn"></p>' +
+  '<div class="row"><button class="pri" id="apply">Apply</button><button id="revert">Revert</button><span class="sp"></span><button id="bulk" hidden></button></div></div>';
+ h += '<div class="sec"><h3>Present value</h3><div class="row" style="margin-top:0">' + valueInput(kind, c) + '<button id="write">Write</button>' + (c.pa ? '<button id="release" title="Relinquish priority 8">Release</button>' : '') + '</div>' +
+  (c.pa ? '<div class="pa" id="pa"></div><p class="note">Commandable object: Write and Release act on priority 8. The simulation does not run on commandable objects; their value comes from the priority array (relinquish default ' + esc(fmtVal(st.sel, c.rd)) + ').</p>'
+        : '<p class="note">Writing a value switches sine, ramp, random and toggle simulation to static. A follow simulation keeps following.</p>') + '</div>';
+ h += '<div class="sec"><h3>Status</h3><div class="row" style="margin-top:0"><label><input type="checkbox" id="f_oos"' + (c.oos ? ' checked' : '') + '> Out of service</label><label><input type="checkbox" id="f_fault"' + (c.fault ? ' checked' : '') + '> Fault</label><label><input type="checkbox" id="f_alarm"' + (c.alarm ? ' checked' : '') + '> Alarm flag</label></div>' +
+  (kind === 'an' ? '<div class="row">COV increment <input id="cov" type="number" step="any" style="width:90px" value="' + esc(c.covInc ?? '') + '"><button id="setcov">Set</button></div>' : '') +
+  '<p class="note">Out of service freezes the simulation, so the value can be written freely.</p></div>';
+ ed.innerHTML = h;
+ if ($('modes')) {
+ $('modes').onclick = e => { const b = e.target.closest('button'); if (!b) return; st.mode = b.dataset.m; st.dirty = true; [...$('modes').children].forEach(x => x.classList.toggle('on', x === b)); renderParams(s.mode === st.mode ? s : {}); };
+ $('apply').onclick = () => applySim([st.sel]);
+ $('revert').onclick = () => { st.dirty = false; renderEditor(); };
+ renderParams(s); }
+ $('write').onclick = () => override({ value: readValue(kind) }, 'Wrote ' + st.sel);
+ if ($('release')) $('release').onclick = () => override({ release: true }, 'Released priority 8');
+ ['oos', 'fault', 'alarm'].forEach(f => $('f_' + f).onchange = e => override({ [f]: e.target.checked }, st.sel + ' ' + f + ' ' + (e.target.checked ? 'on' : 'off')));
+ if ($('setcov')) $('setcov').onclick = () => { const v = $('cov').value.trim(); if (v === '' || !isFinite(v)) return toast('COV increment must be a number', true); override({ covInc: Number(v) }, 'COV increment set'); };
+ renderLive(); renderBulk();
+}
+function valueInput(kind, c) {
+ const pv = cur() ? cur().value : c.value;
+ if (kind === 'bin') return '<select id="wv"><option value="0"' + (pv ? '' : ' selected') + '>0 \u2013 ' + esc(c.inactiveText || 'Inactive') + '</option><option value="1"' + (pv ? ' selected' : '') + '>1 \u2013 ' + esc(c.activeText || 'Active') + '</option></select>';
+ if (kind === 'ms') { const n = c.states || (c.stateText || []).length || 3; let o = ''; for (let i = 1; i <= n; i++) o += '<option value="' + i + '"' + (i === pv ? ' selected' : '') + '>' + i + (c.stateText && c.stateText[i - 1] ? ' \u2013 ' + esc(c.stateText[i - 1]) : '') + '</option>'; return '<select id="wv">' + o + '</select>'; }
+ return '<input id="wv" type="number" step="any" style="width:120px" value="' + esc(typeof pv === 'number' ? Math.round(pv * 100) / 100 : '') + '">' + (UNITS[c.units] ? '<span class="mut">' + esc(UNITS[c.units]) + '</span>' : '');
+}
+function readValue(kind) { const v = $('wv').value; return Number(v); }
+function renderParams(s) {
+ const kind = kindOf(st.sel), m = st.mode, fs = FIELDS.filter(f => f.m.includes(m) && f.kinds.includes(kind));
+ const srcs = st.objs.filter(o => o.k !== st.sel && POINT.includes(o.k.split(':')[0]));
+ $('params').innerHTML = fs.length ? '<div class="grid">' + fs.map(f => {
+  const v = s[f.k];
+  if (f.src) return '<label for="p_source">' + f.l + '</label><select id="p_source"><option value="">(choose)</option>' + srcs.map(o => '<option value="' + esc(o.k) + '"' + (o.k === v ? ' selected' : '') + '>' + esc(o.k + ' ' + o.name) + '</option>').join('') + (v && !srcs.some(o => o.k === v) ? '<option selected>' + esc(v) + '</option>' : '') + '</select>';
+  if (f.bool) return '<label for="p_' + f.k + '">' + f.l + '</label><span><input type="checkbox" id="p_' + f.k + '"' + (v ? ' checked' : '') + '></span>';
+  return '<label for="p_' + f.k + '">' + f.l + '</label><input id="p_' + f.k + '" type="number" step="any" placeholder="' + esc(f.d) + '" value="' + esc(v ?? '') + '">';
+ }).join('') + '</div>' : '';
+ $('params').oninput = () => { st.dirty = true; };
+ const hp = HELP[m]; $('mhelp').textContent = typeof hp === 'object' ? hp[kind] : hp;
+ const c = st.cfg[st.sel]; $('mwarn').textContent = c.pa && m !== 'static' ? 'This object is commandable, so the engine will not run this simulation on it.' : c.oos && m !== 'static' ? 'The object is out of service, so the simulation is paused until that is cleared.' : '';
+}
+function collectSim(kind) {
+ const sim = { mode: st.mode };
+ for (const f of FIELDS.filter(f => f.m.includes(st.mode) && f.kinds.includes(kind))) {
+  const e = $('p_' + f.k); if (!e) continue;
+  if (f.src) { if (!e.value) throw new Error('Choose a source object to follow'); sim.source = e.value; }
+  else if (f.bool) { if (e.checked) sim[f.k] = true; }
+  else if (e.value.trim() !== '') { const n = Number(e.value); if (!isFinite(n)) throw new Error(f.l + ' must be a number'); sim[f.k] = n; }
+ }
+ if (sim.min != null && sim.max != null && sim.min >= sim.max) throw new Error('Min must be below max');
+ if ((sim.period != null && sim.period <= 0) || (sim.rate != null && sim.rate <= 0)) throw new Error('Period and rate must be above zero');
+ return sim;
+}
+async function applySim(keys) {
+ let sim; try { sim = collectSim(kindOf(st.sel)); } catch (e) { return toast(e.message, true); }
+ let ok = 0, fails = [];
+ for (const k of keys) {
+  const s = Object.assign({}, sim); if (s.source === k) { fails.push(k + ': cannot follow itself'); continue; }
+  try { await call('override', { deviceInstance: st.dev, object: k, sim: s }); ok++; } catch (e) { fails.push(k + ': ' + e.message); }
+ }
+ st.dirty = false; await loadConfig(); await poll(); renderEditor();
+ fails.length ? toast(ok + ' applied; ' + fails.join('; '), true) : toast(keys.length > 1 ? 'Applied ' + sim.mode + ' to ' + ok + ' objects' : st.sel + ': ' + sim.mode + ' applied');
+}
+async function override(body, msg) {
+ try { const r = await call('override', Object.assign({ deviceInstance: st.dev, object: st.sel }, body)); await loadConfig(); st.dirty = false; await poll(); renderEditor(); toast(msg + ' \u2192 ' + fmtVal(st.sel, r.value)); }
+ catch (e) { toast(e.message, true); renderEditor(); }
+}
+function renderBulk() {
+ const b = $('bulk'); if (!b || !st.sel) return; const kind = kindOf(st.sel);
+ const same = [...st.checked].filter(k => kindOf(k) === kind && !(st.cfg[k] || {}).pa), other = st.checked.size - same.length;
+ b.hidden = !same.length || (same.length === 1 && same[0] === st.sel);
+ b.textContent = 'Apply to ' + same.length + ' ticked';
+ b.title = 'Apply this simulation to the ticked ' + (kind === 'an' ? 'analog' : kind === 'bin' ? 'binary' : 'multi-state') + ' objects' + (other ? ' (' + other + ' ticked objects of another kind, or commandable, are skipped)' : '');
+ b.onclick = () => { if (confirm('Apply ' + st.mode + ' simulation with these settings to ' + same.length + ' objects?\n' + same.join(', '))) applySim(same); };
+}
+function renderLive() {
+ const o = cur(), c = st.cfg[st.sel]; if (!o || !c || !$('lv')) return;
+ $('lv').textContent = fmtVal(st.sel, o.value);
+ if (c.pa && $('pa')) { let win = c.pa.findIndex(v => v != null); $('pa').innerHTML = c.pa.map((v, i) => '<div class="' + (i === win ? 'win' : v != null ? 'on' : '') + '" title="Priority ' + (i + 1) + (v != null ? ': ' + esc(fmtVal(st.sel, v)) : ': null') + '">' + (i + 1) + (v != null ? '<br>' + esc(fmtNum(v)) : '<br>\u2013') + '</div>').join(''); }
+ const h = st.hist[st.sel] || [], svg = $('spark'), W = svg.clientWidth || 360, H = 100, P = 4;
+ if (h.length < 2) { svg.innerHTML = '<text x="6" y="54" fill="currentColor" opacity=".5" font-size="12">collecting values\u2026</text>'; $('sparkinfo').textContent = ''; return; }
+ const s = c.sim || {}, bin = kindOf(st.sel) !== 'an'; let lo = Math.min(...h.map(p => p[1])), hi = Math.max(...h.map(p => p[1]));
+ if (!bin && s.min != null && ['sine', 'ramp', 'random'].includes(s.mode)) { lo = Math.min(lo, s.min); hi = Math.max(hi, s.max ?? hi); }
+ if (hi - lo < 1e-9) { hi += 1; lo -= 1; }
+ const t0 = h[0][0], t1 = h[h.length - 1][0], X = t => P + (W - 2 * P) * (t - t0) / Math.max(1, t1 - t0), Y = v => H - P - (H - 2 * P) * (v - lo) / (hi - lo);
+ let d = ''; h.forEach((p, i) => { d += (i ? (bin ? 'H' + X(p[0]).toFixed(1) + 'V' : 'L' + X(p[0]).toFixed(1) + ',') : 'M' + X(p[0]).toFixed(1) + ',') + Y(p[1]).toFixed(1); });
+ let g = ''; if (!bin && s.min != null && ['sine', 'ramp', 'random'].includes(s.mode)) [s.min, s.max].forEach(v => { if (v != null) g += '<line x1="0" x2="' + W + '" y1="' + Y(v) + '" y2="' + Y(v) + '" stroke="currentColor" stroke-dasharray="3 4" opacity=".35"/>'; });
+ svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+ svg.innerHTML = g + '<path d="' + d + '" fill="none" stroke="var(--acc)" stroke-width="1.8" vector-effect="non-scaling-stroke"/>';
+ $('sparkinfo').textContent = 'Last ' + Math.round((t1 - t0) / 1000) + ' s in this page \u00B7 range ' + fmtNum(Math.min(...h.map(p => p[1]))) + ' to ' + fmtNum(Math.max(...h.map(p => p[1])));
+}
+window.addEventListener('beforeunload', e => { if (st.dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+(async function start() {
+ try { await loadDevices(); const m = location.hash.match(/^#\d+\/(.+)$/); await selectDevice(st.dev); if (m && st.cfg[decodeURIComponent(m[1])]) { st.sel = decodeURIComponent(m[1]); history.replaceState(null, '', '#' + st.dev + '/' + st.sel); render(); renderEditor(); } }
+ catch (e) { $('conn').className = 'bad'; $('conn').textContent = e.message; }
+ setInterval(poll, 2000);
+ setInterval(async () => { if (!st.dirty && st.dev != null) { try { await loadConfig(); render(); } catch (e) { /* poll shows connection state */ } } }, 30000);
+})();
+</script></body></html>

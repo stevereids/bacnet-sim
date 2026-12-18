@@ -12,7 +12,7 @@ let isSea = false; try { isSea = require('node:sea').isSea(); } catch (e) { /* o
 // Assets are embedded by build.js (__ASSETS__); when run from source they are read from this folder.
 const A = typeof __ASSETS__ !== 'undefined' ? __ASSETS__ : (() => {
   const rd = f => fs.readFileSync(path.join(__dirname, f), 'utf8');
-  return { codec: rd('bacnet-codec.js'), ede: rd('ede-core.js'), engine: rd('engine.js'), ui: rd('ui.html'), importPage: rd('import.html') };
+  return { codec: rd('bacnet-codec.js'), ede: rd('ede-core.js'), engine: rd('engine.js'), ui: rd('ui.html'), importPage: rd('import.html'), simPage: rd('sim.html') };
 })();
 
 // ------------------------------------------------------------------ settings
@@ -156,6 +156,7 @@ function startHttp() {
     const p = u.pathname.replace(/\/+$/, '') || '/';
     if (p === '/') { res.writeHead(302, { location: '/bacnet-sim' }); return res.end(); }
     if (p === '/bacnet-sim') return req.method === 'GET' ? send(200, A.ui, 'text/html; charset=utf-8') : send(405, 'method not allowed');
+    if (p === '/bacnet-sim/sim') return req.method === 'GET' ? send(200, A.simPage, 'text/html; charset=utf-8') : send(405, 'method not allowed');
     if (p === '/bacnet-sim/import') return req.method === 'GET' ? send(200, A.importPage, 'text/html; charset=utf-8') : send(405, 'method not allowed');
     const m = p.match(/^\/bacnet-sim\/api\/([A-Za-z0-9-]+)$/);
     if (!m) return send(404, 'not found');

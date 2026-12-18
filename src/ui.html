@@ -1,7 +1,7 @@
 <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BACnet/IP Simulator</title>
 <style>:root{color-scheme:light dark}body{font:14px system-ui,sans-serif;margin:16px}table{border-collapse:collapse;margin:8px 0}td,th{border:1px solid #8886;padding:3px 8px;text-align:left}
 input,select,button{font:inherit;padding:2px 6px}input.n{width:80px}h3{margin:16px 0 4px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}#objs{max-height:420px;overflow:auto}#log{max-height:260px;overflow:auto;font:12px monospace}</style></head><body>
-<h2>BACnet/IP Simulator</h2><div class="row"><a href="import" id="implink">Import EDE files / manage devices</a> <button onclick="if(confirm('Restart the simulator? Devices are rebuilt from the saved configuration, COV subscriptions and pending confirmations are dropped.'))post('restart',{})">Restart simulator</button></div><div id="stats"></div>
+<h2>BACnet/IP Simulator</h2><div class="row"><a href="sim" id="simlink">Simulation settings</a> <a href="import" id="implink">Import EDE files / manage devices</a> <button onclick="if(confirm('Restart the simulator? Devices are rebuilt from the saved configuration, COV subscriptions and pending confirmations are dropped.'))post('restart',{})">Restart simulator</button></div><div id="stats"></div>
 <h3>Devices</h3><div id="devs"></div>
 <div class="row"><b>Add:</b> instance <input id="ni" class="n" value="1010"> name <input id="nn" value="New device"> AI <input id="cAI" class="n" value="10"> AO <input id="cAO" class="n" value="5"> AV <input id="cAV" class="n" value="10"> BI <input id="cBI" class="n" value="10"> BO <input id="cBO" class="n" value="5"> BV <input id="cBV" class="n" value="10"> <button onclick="addDev()">Add device</button></div>
 <div class="row">Virtual network <input id="net" class="n"> <button onclick="post('network',{network:Number(document.getElementById('net').value)})">Set</button> <label><input type="checkbox" id="lwi" onchange="post('network',{localWhoIs:this.checked})"> answer plain (un-routed) Who-Is</label></div>
@@ -26,7 +26,7 @@ input,select,button{font:inherit;padding:2px 6px}input.n{width:80px}h3{margin:16
 <div class="row" id="xf" style="display:none"><div>Settable fields (JSON; remove the ones you do not want to change):<br><textarea id="xj" rows="10" cols="70"></textarea></div> <button onclick="xSave()">Save</button></div>
 <h3>Protocol log</h3><div id="log"></div>
 <script>
-var base=location.pathname.replace(/\/$/,'')+'/api/',cur=null;document.getElementById('implink').href=location.pathname.replace(/\/$/,'')+'/import';
+var base=location.pathname.replace(/\/$/,'')+'/api/',cur=null;document.getElementById('implink').href=location.pathname.replace(/\/$/,'')+'/import';document.getElementById('simlink').href=location.pathname.replace(/\/$/,'')+'/sim';
 function get(c){return fetch(base+c).then(function(r){return r.json()})}
 function post(c,b){return fetch(base+c,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)}).then(function(r){return r.json()}).then(function(j){document.getElementById('msg').textContent=j.error?('Error: '+j.error):'OK';refresh();return j})}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}

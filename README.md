@@ -25,7 +25,7 @@ Runs two ways, from the same source (`src/`):
 
 - Who-Is / I-Am, Who-Has, ReadProperty, ReadPropertyMultiple, ReadRange, WriteProperty, SubscribeCOV, LifeSafetyOperation, intrinsic alarming with Notification Classes, confirmed and unconfirmed event notifications.
 - Objects: Device, AI, AO, AV, BI, BO, BV, MSI, MSO, MSV, Notification Class, Trend Log, Schedule, and **Calendar, Event Enrollment, Loop (PID), Life Safety Point, Life Safety Zone, Accumulator, Access Door, Access Point**.
-- Web UI (`/bacnet-sim`) and JSON admin API; **EDE import page** (`/bacnet-sim/import`) to clear, add or update devices from EDE files, with a restart option.
+- Web UI (`/bacnet-sim`) and JSON admin API; **simulation settings page** (`/bacnet-sim/sim`) to inspect every point's live value and change its simulation (sine, ramp, random, toggle, follow, static), write values, set out-of-service/fault/alarm flags and apply one setting to many points at once; **EDE import page** (`/bacnet-sim/import`) to clear, add or update devices from EDE files, with a restart option.
 - `tools/ede-to-state.js`: the same converter as a command line script, producing a state file offline.
 
 ## Quick start

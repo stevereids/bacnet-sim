@@ -13,7 +13,7 @@ fs.mkdirSync(dist, { recursive: true });
 
 step('1/5 bundling sources into dist/bacnet-sim.js');
 const rd = f => fs.readFileSync(path.join(root, 'src', f), 'utf8');
-const assets = { codec: rd('bacnet-codec.js'), ede: rd('ede-core.js'), engine: rd('engine.js'), ui: rd('ui.html'), importPage: rd('import.html') };
+const assets = { codec: rd('bacnet-codec.js'), ede: rd('ede-core.js'), engine: rd('engine.js'), ui: rd('ui.html'), importPage: rd('import.html'), simPage: rd('sim.html') };
 const bundle = "'use strict';\nconst __ASSETS__ = " + JSON.stringify(assets) + ';\n' + rd('main.js').replace(/^'use strict';\r?\n/, '');
 try { new vm.Script(bundle, { filename: 'bacnet-sim.js' }); } catch (e) { die('bundle has a syntax error: ' + e.message); }
 const bundlePath = path.join(dist, 'bacnet-sim.js');

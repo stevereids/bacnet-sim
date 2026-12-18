@@ -6,7 +6,7 @@ const PORT = Number(process.argv[2] || 47808), NET = Number(process.argv[3] || 1
 const strip = f => fs.readFileSync(f, 'utf8').replace(/if \(typeof module[^\n]*\n?/, '');
 const code = strip(SRC('bacnet-codec.js')) + '\n' + strip(SRC('ede-core.js')) + '\n' +
   fs.readFileSync(SRC('engine.js'), 'utf8').replace('__PORT__', String(PORT)).replace('__NETWORK__', String(NET));
-const html = fs.readFileSync(SRC('ui.html'), 'utf8'), importHtml = fs.readFileSync(SRC('import.html'), 'utf8');
+const html = fs.readFileSync(SRC('ui.html'), 'utf8'), importHtml = fs.readFileSync(SRC('import.html'), 'utf8'), simHtml = fs.readFileSync(SRC('sim.html'), 'utf8');
 const STATE = 'bacnet-sim-state.json', TAB = 'bacsim-tab';
 const N = [];
 N.push({ id: TAB, type: 'tab', label: 'BACnet/IP Router Simulator', disabled: false, info: 'BACnet/IP virtual router + BBMD simulator. UI: /bacnet-sim' });
@@ -26,6 +26,8 @@ N.push({ id: 'bacsim-ui-in', type: 'http in', z: TAB, name: 'GET /bacnet-sim', u
 N.push({ id: 'bacsim-ui-tpl', type: 'template', z: TAB, name: 'UI page', field: 'payload', fieldType: 'msg', format: 'html', syntax: 'plain', template: html, output: 'str', x: 340, y: 400, wires: [['bacsim-httpres']] });
 N.push({ id: 'bacsim-imp-in', type: 'http in', z: TAB, name: 'GET /bacnet-sim/import', url: '/bacnet-sim/import', method: 'get', upload: false, swaggerDoc: '', x: 130, y: 430, wires: [['bacsim-imp-tpl']] });
 N.push({ id: 'bacsim-imp-tpl', type: 'template', z: TAB, name: 'Import page', field: 'payload', fieldType: 'msg', format: 'html', syntax: 'plain', template: importHtml, output: 'str', x: 340, y: 430, wires: [['bacsim-httpres']] });
+N.push({ id: 'bacsim-sim-in', type: 'http in', z: TAB, name: 'GET /bacnet-sim/sim', url: '/bacnet-sim/sim', method: 'get', upload: false, swaggerDoc: '', x: 130, y: 580, wires: [['bacsim-sim-tpl']] });
+N.push({ id: 'bacsim-sim-tpl', type: 'template', z: TAB, name: 'Simulation page', field: 'payload', fieldType: 'msg', format: 'html', syntax: 'plain', template: simHtml, output: 'str', x: 350, y: 580, wires: [['bacsim-httpres']] });
 N.push({ id: 'bacsim-api-get', type: 'http in', z: TAB, name: 'GET api', url: '/bacnet-sim/api/:cmd', method: 'get', upload: false, swaggerDoc: '', x: 130, y: 460, wires: [['bacsim-engine']] });
 N.push({ id: 'bacsim-api-post', type: 'http in', z: TAB, name: 'POST api', url: '/bacnet-sim/api/:cmd', method: 'post', upload: false, swaggerDoc: '', x: 130, y: 520, wires: [['bacsim-engine']] });
 N.push({ id: 'bacsim-httpres', type: 'http response', z: TAB, name: '', statusCode: '', headers: {}, x: 840, y: 460, wires: [] });
