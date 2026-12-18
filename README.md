@@ -40,7 +40,7 @@ node tools/make-cli.js      # regenerate tools/ede-to-state.js after changing sr
 
 ## Making a release
 
-Bump `version` in `package.json`, then push a tag: `git tag v1.2.0 && git push origin v1.2.0`. CI runs the tests, builds the exe on Windows and publishes a GitHub Release with `bacnet-sim.exe` and the PDF guide attached, so the download links above always point to the newest one.
+Bump `version` in `package.json` and push to `main`. When the tests pass, CI builds the exe on Windows and publishes GitHub Release `v<version>` with `bacnet-sim.exe` and the PDF guide attached, so the download links above always point to the newest one. Pushes that do not change the version leave the existing release alone. (Publishing a release by hand on GitHub, or pushing a `v*` tag, also works: CI attaches the files to it.)
 
 ## Layout
 
