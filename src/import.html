@@ -1,0 +1,62 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BACnet/IP Simulator - EDE import</title>
+<style>:root{color-scheme:light dark}body{font:14px system-ui,sans-serif;margin:16px;max-width:980px}table{border-collapse:collapse;margin:8px 0}td,th{border:1px solid #8886;padding:3px 8px;text-align:left}
+input,select,button{font:inherit;padding:2px 6px}h3{margin:18px 0 4px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}.box{border:1px solid #8886;border-radius:6px;padding:8px 12px;margin:8px 0}
+.warn{color:#b60}.err{color:#c00;font-weight:600}.ok{color:#080;font-weight:600}.hint{opacity:.75;font-size:13px}#drop{border:2px dashed #8888;border-radius:8px;padding:18px;text-align:center}#drop.over{background:#8882}
+button.danger{color:#c00}</style></head><body>
+<h2>EDE import</h2>
+<div class="row"><a href="../bacnet-sim">&larr; Back to the simulator</a></div>
+<p class="hint">Upload the EDE files exported by your BACnet tool: the main <code>name.csv</code> and, if they exist, <code>nameStateTexts.csv</code> and <code>nameUnitTexts.csv</code>. A single-file EDE with the texts inside it works too.
+The files are converted in this page's simulator; nothing is sent anywhere else.</p>
+
+<div id="drop">Drop the EDE .csv files here, or <input type="file" id="files" multiple accept=".csv,.txt,text/csv"></div>
+<div id="flist" class="hint"></div>
+
+<h3>What to do with the devices in the files</h3>
+<div class="box">
+<label><input type="radio" name="mode" value="update" checked> <b>Update</b> existing devices and add new ones</label>
+<div class="hint" style="margin-left:22px">Devices are matched by device instance. For a device that already exists, object names, descriptions, units, texts, limits and new objects from the EDE are applied. Live values, simulation behaviour, alarm settings, notification class recipients, schedules and trend logs are kept.</div>
+<label><input type="radio" name="mode" value="add"> <b>Add</b> new devices only</label>
+<div class="hint" style="margin-left:22px">Devices that already exist are left alone.</div>
+<label><input type="radio" name="mode" value="replace"> <b>Replace</b> everything</label>
+<div class="hint" style="margin-left:22px">All current devices are removed first; the simulator then contains exactly the devices in the files.</div>
+</div>
+<div class="box">
+<div><label><input type="checkbox" id="rmObj"> Also remove objects that are not in the EDE file (update mode; notification classes, schedules and trend logs are never removed)</label></div>
+<div><label><input type="checkbox" id="updVal"> Also reset present values to the EDE start values (update mode)</label></div>
+<div><label><input type="checkbox" id="stat"> Static values: do not simulate (otherwise analog inputs follow a sine wave, binary inputs toggle, and so on)</label></div>
+<div><label><input type="checkbox" id="rst" checked> Restart the simulator afterwards so that clients see the new configuration</label></div>
+</div>
+<div class="row"><button id="bPrev" onclick="go(true)" disabled>Preview (changes nothing)</button> <button id="bGo" onclick="go(false)" disabled><b>Import</b></button> <span id="busy"></span></div>
+
+<div id="report"></div>
+
+<h3>Maintenance</h3>
+<div class="box">
+<div class="row"><button class="danger" onclick="clearAll()">Clear all devices</button> <span class="hint">Removes every simulated device and restarts the simulator. The state file keeps the empty list until you import or add devices.</span></div>
+<div class="row"><button onclick="restart()">Restart simulator</button> <span class="hint">Stops and starts the simulation: devices are rebuilt from the saved configuration, COV subscriptions and pending requests are dropped, and the I-Am announcement is sent again. Foreign device registrations are kept.</span></div>
+<div id="mmsg"></div>
+</div>
+
+<script>
+var base=location.pathname.replace(/\/import\/?$/,'')+'/api/',picked=[];
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function api(c,body){return fetch(base+c,body===undefined?{}:{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||r.status);return j})})}
+function decode(buf){var u=new Uint8Array(buf);try{return new TextDecoder('utf-8',{fatal:true}).decode(u)}catch(e){return new TextDecoder('windows-1252').decode(u)}}
+function take(list){var jobs=Array.prototype.map.call(list,function(f){return f.arrayBuffer().then(function(b){return{name:f.name,text:decode(b).replace(/^\uFEFF/,'')}})});
+ Promise.all(jobs).then(function(r){picked=r;document.getElementById('flist').innerHTML=r.length?'Selected: '+r.map(function(f){return esc(f.name)+' ('+f.text.length+' chars)'}).join(', '):'';
+  document.getElementById('bPrev').disabled=document.getElementById('bGo').disabled=!r.length})}
+document.getElementById('files').onchange=function(){take(this.files)};
+var dz=document.getElementById('drop');dz.ondragover=function(e){e.preventDefault();dz.className='over'};dz.ondragleave=function(){dz.className=''};dz.ondrop=function(e){e.preventDefault();dz.className='';take(e.dataTransfer.files)};
+function mode(){return document.querySelector('input[name=mode]:checked').value}
+function go(dry){var m=mode(),c=function(i){return document.getElementById(i).checked};
+ if(!dry&&m==='replace'&&!confirm('Replace ALL current devices with the devices in these files?'))return;
+ document.getElementById('busy').textContent='working...';
+ api('ede-import',{files:picked,mode:m,dryRun:dry,removeMissing:c('rmObj'),updateValues:c('updVal'),sim:c('stat')?'static':'default',restart:c('rst')}).then(show,function(e){document.getElementById('report').innerHTML='<p class="err">'+esc(e.message)+'</p>'}).then(function(){document.getElementById('busy').textContent=''})}
+function show(r){var h='<h3>'+(r.dryRun?'Preview - nothing was changed':'Import finished'+(r.restarted?' - simulator restarted':''))+'</h3>';
+ h+='<table><tr><th>Device</th><th>Name</th><th>Objects in file</th><th>Result</th><th>Added</th><th>Updated</th><th>Removed</th><th>Unchanged</th></tr>'+r.devices.map(function(d){return'<tr><td>'+d.inst+'</td><td>'+esc(d.name||'')+'</td><td>'+d.objects+'</td><td>'+esc(d.action)+'</td><td>'+(d.added||0)+'</td><td>'+(d.updated||0)+'</td><td>'+(d.removed||0)+'</td><td>'+(d.unchanged||0)+'</td></tr>'}).join('')+'</table>';
+ h+=r.warnings.length?'<div class="box"><b class="warn">'+r.warnings.length+' warning(s)</b><ul>'+r.warnings.map(function(w){return'<li>'+esc(w)+'</li>'}).join('')+'</ul></div>':'<p class="ok">No warnings.</p>';
+ document.getElementById('report').innerHTML=h}
+function clearAll(){if(!confirm('Remove ALL simulated devices?'))return;api('clear-devices',{}).then(function(){m('All devices removed and the simulator restarted.')},function(e){m(e.message,1)})}
+function restart(){api('restart',{}).then(function(r){m('Restarted: '+r.devices+' device(s).')},function(e){m(e.message,1)})}
+function m(t,bad){document.getElementById('mmsg').innerHTML='<span class="'+(bad?'err':'ok')+'">'+esc(t)+'</span>'}
+</script></body></html>

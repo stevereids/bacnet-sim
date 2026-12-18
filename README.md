@@ -1,0 +1,43 @@
+# BACnet/IP Simulator
+
+A BACnet/IP device simulator for HVAC / BMS engineers. One process presents any number of simulated devices behind a **virtual BACnet router** on a single UDP port, and acts as a **BBMD** with a foreign device table, so remote tools can register and see the devices.
+
+Runs two ways, from the same source (`src/`):
+
+| | How | Docs |
+|---|---|---|
+| **Standalone Windows program** | `bacnet-sim.exe` (built by `build.bat` or GitHub Actions) | [docs/standalone.md](docs/standalone.md) |
+| **Node-RED flow** | import `node-red/bacnet-sim-flow.json` | [docs/node-red.md](docs/node-red.md) |
+
+## Features
+
+- Who-Is / I-Am, Who-Has, ReadProperty, ReadPropertyMultiple, ReadRange, WriteProperty, SubscribeCOV, LifeSafetyOperation, intrinsic alarming with Notification Classes, confirmed and unconfirmed event notifications.
+- Objects: Device, AI, AO, AV, BI, BO, BV, MSI, MSO, MSV, Notification Class, Trend Log, Schedule, and **Calendar, Event Enrollment, Loop (PID), Life Safety Point, Life Safety Zone, Accumulator, Access Door, Access Point**.
+- Web UI (`/bacnet-sim`) and JSON admin API; **EDE import page** (`/bacnet-sim/import`) to clear, add or update devices from EDE files, with a restart option.
+- `tools/ede-to-state.js`: the same converter as a command line script, producing a state file offline.
+
+## Quick start
+
+```
+node src/main.js            # needs Node.js 20.12+; web UI on http://127.0.0.1:8080/bacnet-sim
+npm test                    # all test suites
+node build.js               # Windows: builds dist/bacnet-sim.exe (internet needed once for postject)
+node node-red/build-flow.js # regenerate the Node-RED flow after changing src/
+node tools/make-cli.js      # regenerate tools/ede-to-state.js after changing src/ede-core.js
+```
+
+## Layout
+
+```
+src/            bacnet-codec.js  engine.js  ede-core.js  ui.html  import.html  main.js   (single source of truth)
+node-red/       build-flow.js (builds the flow from src/), bacnet-sim-flow.json (generated), tests
+tools/          ede-to-state CLI (generated from src/ede-core.js), tests, sample EDE files
+test/           standalone (UDP/HTTP end to end) and object-type tests
+build.js        bundles src/ and builds the Windows exe
+```
+
+`node-red/bacnet-sim-flow.json` and `tools/ede-to-state.js` are generated files that are committed so they can be downloaded directly; CI fails if they are out of date.
+
+## Status
+
+Tested here with the project's own BACnet client code (byte-level) and over real UDP/HTTP sockets. **Not yet verified:** the Windows exe on a real Windows machine, and interoperability with third-party BACnet tools for the newest object types. Please report anything a real tool rejects.

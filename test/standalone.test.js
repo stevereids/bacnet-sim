@@ -1,0 +1,121 @@
+'use strict';
+// End-to-end test of the standalone program over real UDP/HTTP sockets.
+//   node test/standalone.test.js                       tests src/main.js
+//   ENTRY=dist/bacnet-sim.js node test/standalone.test.js   tests the bundle (or ENTRY=dist/bacnet-sim.exe)
+const assert = require('assert'), cp = require('child_process'), dgram = require('dgram'), http = require('http'), fs = require('fs'), os = require('os'), path = require('path');
+const B = require('../src/bacnet-codec.js'), E = B.enc;
+const entry = path.resolve(__dirname, '..', process.env.ENTRY || 'src/main.js');
+const UDP = 47931, HTTP = 18931, NET = 1000;
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bacsim-'));
+const cfgFile = path.join(dir, 'bacnet-sim.json');
+fs.writeFileSync(cfgFile, JSON.stringify({ udpPort: UDP, httpPort: HTTP, network: NET, bindAddress: '127.0.0.1' }));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let n = 0; const ok = m => { n++; console.log('ok -', m); };
+
+function start(extra = []) {
+  const isExe = entry.endsWith('.exe') || !entry.endsWith('.js');
+  const child = cp.spawn(isExe ? entry : process.execPath, (isExe ? [] : [entry]).concat(['--config', cfgFile], extra), { cwd: dir });
+  let out = ''; child.stdout.on('data', d => out += d); child.stderr.on('data', d => out += d);
+  child.output = () => out;
+  return new Promise((res, rej) => {
+    const t = setInterval(() => { if (/ready/.test(out)) { clearInterval(t); res(child); } if (child.exitCode !== null) { clearInterval(t); rej(new Error('exited early:\n' + out)); } }, 50);
+    setTimeout(() => { clearInterval(t); rej(new Error('startup timeout:\n' + out)); }, 8000);
+  });
+}
+const stop = c => new Promise(res => { c.once('exit', code => res(code)); c.kill('SIGINT'); });
+function web(method, p, body, headers) {
+  return new Promise((res, rej) => {
+    const data = body === undefined ? null : (typeof body === 'string' ? body : JSON.stringify(body));
+    const r = http.request({ host: '127.0.0.1', port: HTTP, path: p, method, headers: Object.assign(data ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {}, headers || {}) }, rs => {
+      let t = ''; rs.on('data', d => t += d); rs.on('end', () => { let j = null; try { j = JSON.parse(t); } catch (e) { } res({ status: rs.statusCode, text: t, json: j, headers: rs.headers }); });
+    });
+    r.on('error', rej); if (data) r.write(data); r.end();
+  });
+}
+// UDP client with its own socket
+function client() {
+  const s = dgram.createSocket('udp4'), got = [];
+  s.on('message', (b, r) => got.push({ b, r }));
+  return new Promise(res => s.bind(0, '127.0.0.1', () => res({ s, got, port: s.address().port,
+    send: buf => s.send(buf, UDP, '127.0.0.1'),
+    wait: async (pred, ms = 3000) => { const t0 = Date.now(); for (;;) { const i = got.findIndex(pred); if (i >= 0) return got.splice(i, 1)[0]; if (Date.now() - t0 > ms) throw new Error('timeout waiting for datagram'); await sleep(20); } } })));
+}
+const parse = m => { const f = B.parseFrame(m.b); return { f, a: f.apdu ? B.parseApdu(f.apdu) : null }; };
+const to = (mac, apdu) => B.frame(apdu, { dnet: NET, dadr: Buffer.from([mac]), hop: 255, expectReply: true });
+const rp = (inv, oid, pid) => B.apdu.confirmedReq(inv, 12, Buffer.concat([E.objId(oid[0], oid[1], 0), E.enum(pid, 1)]));
+
+(async () => {
+  let srv = await start();
+  try {
+    assert.ok(/virtual net\s+1000 with 3 devices/i.test(srv.output())); ok('program starts and prints the ready banner');
+    assert.ok(/UDP 127\.0\.0\.1:47931/.test(srv.output()));
+    const c = await client();
+
+    // --- discovery over real UDP: un-routed Who-Is is answered by all 3 virtual devices, with SNET/SADR
+    c.send(B.frame(B.apdu.whoIs(), { bcast: false }));
+    const iams = []; for (let i = 0; i < 3; i++) iams.push(parse(await c.wait(m => parse(m).a && parse(m).a.type === 1 && parse(m).a.svc === 0)));
+    assert.deepStrictEqual(iams.map(x => x.f.snet), [NET, NET, NET]); assert.deepStrictEqual(iams.map(x => x.f.sadr[0]).sort(), [1, 2, 3]);
+    ok('Who-Is -> 3 I-Am, each from virtual network ' + NET);
+
+    // --- ReadProperty routed to device MAC 2
+    c.send(to(2, rp(7, [8, 1002], 77)));
+    const ack = parse(await c.wait(m => parse(m).a && parse(m).a.type === 3)); assert.strictEqual(ack.f.sadr[0], 2);
+    assert.ok(ack.a.data.toString('latin1').includes('VAV-Controller Simulator')); ok('ReadProperty(Device.Object_Name) via DNET/DADR');
+
+    // --- web UI + API
+    let r = await web('GET', '/bacnet-sim'); assert.strictEqual(r.status, 200); assert.ok(/BACnet\/IP Simulator/.test(r.text)); ok('web UI served');
+    r = await web('GET', '/bacnet-sim/api/state'); assert.strictEqual(r.json.network, NET); assert.strictEqual(r.json.devices.length, 3); assert.strictEqual(r.json.port, UDP);
+    assert.ok(!/_idx/.test((await web('GET', '/bacnet-sim/api/config')).text), 'internal fields not exposed'); ok('GET /api/state, /api/config');
+    r = await web('POST', '/bacnet-sim/api/override', { deviceInstance: 1001, object: 'AV:1', value: 12.5 }); assert.strictEqual(r.status, 200); assert.strictEqual(r.json.value, 12.5); ok('POST /api/override');
+    assert.strictEqual((await web('POST', '/bacnet-sim/api/override', '{"a":1}', { 'content-type': 'text/plain' })).status, 415);
+    assert.strictEqual((await web('POST', '/bacnet-sim/api/override', '{bad json')).status, 400);
+    assert.strictEqual((await web('GET', '/nothing')).status, 404);
+    assert.strictEqual((await web('GET', '/bacnet-sim/api/state', undefined, { host: 'evil.example.com' })).status, 403);
+    assert.strictEqual((await web('GET', '/')).status, 302); ok('hardening: 415 non-JSON POST, 400 bad JSON, 404, 403 foreign Host header, / redirect');
+
+    // --- alarm over the real network: recipient = this test client's UDP address
+    r = await web('POST', '/bacnet-sim/api/nc-config', { deviceInstance: 1001, instance: 1, recipients: [{ address: '127.0.0.1:' + c.port, process: 42 }] }); assert.strictEqual(r.status, 200);
+    r = await web('POST', '/bacnet-sim/api/alarm-config', { deviceInstance: 1001, object: 'AI:5', enabled: true, highLimit: 10, lowLimit: 0, deadband: 1 }); assert.strictEqual(r.status, 200);
+    await web('POST', '/bacnet-sim/api/override', { deviceInstance: 1001, object: 'AI:5', value: 50 });
+    const ev = parse(await c.wait(m => { const p = parse(m); return p.a && p.a.type === 0 && p.a.svc === 2; }));
+    assert.strictEqual(ev.f.snet, NET); assert.strictEqual(ev.f.sadr[0], 1); const inv = ev.a.invoke;
+    c.send(B.frame(B.apdu.simpleAck(inv, 2))); await sleep(200);
+    ok('ConfirmedEventNotification delivered over UDP from virtual device (invoke ' + inv + '), acknowledged');
+
+    // --- foreign device registration over UDP
+    c.send(B.bvlc(0x05, Buffer.from([0, 60])));
+    const res = await c.wait(m => m.b[0] === 0x81 && m.b[1] === 0x00); assert.strictEqual(res.b.readUInt16BE(4), 0);
+    assert.strictEqual((await web('GET', '/bacnet-sim/api/fdt')).json.length, 1); ok('Register-Foreign-Device -> BVLC-Result success, FDT listed');
+
+    // --- persistence across a clean shutdown
+    await web('POST', '/bacnet-sim/api/device', { deviceInstance: 2222, deviceName: 'Persist me', objects: { analogInputs: 1 } });
+    const code = await stop(srv); assert.strictEqual(code, 0, 'exit code 0 on SIGINT');
+    const state = JSON.parse(fs.readFileSync(path.join(dir, 'bacnet-sim-state.json'), 'utf8'));
+    assert.ok(state.devices.some(d => d.inst === 2222)); assert.strictEqual(state.cfg.network, NET); ok('state saved on shutdown');
+    c.s.close();
+
+    srv = await start();
+    r = await web('GET', '/bacnet-sim/api/state'); assert.strictEqual(r.json.devices.length, 4);
+    r = await web('GET', '/bacnet-sim/api/alarm?device=1001&object=AI:5'); assert.strictEqual(r.json.enabled, true); assert.strictEqual(r.json.highLimit, 10);
+    r = await web('GET', '/bacnet-sim/api/nc?device=1001'); assert.strictEqual(r.json[0].recipients[0].process, 42); ok('state, alarm config and recipients restored after restart');
+    await stop(srv);
+
+    // --- import page, EDE import over HTTP, clear, restart persistence
+    srv = await start();
+    r = await web('GET', '/bacnet-sim/import'); assert.strictEqual(r.status, 200); assert.ok(/EDE import/.test(r.text)); assert.ok(/text\/html/.test(r.headers['content-type']));
+    const sd = path.join(__dirname, '..', 'tools', 'sample'), ff = ['site_ede.csv', 'site_edeStateTexts.csv', 'site_edeUnitTexts.csv'].map(f => ({ name: f, text: fs.readFileSync(path.join(sd, f), 'latin1') }));
+    r = await web('POST', '/bacnet-sim/api/ede-import', { files: ff, mode: 'replace' }); assert.strictEqual(r.status, 200, r.text); assert.strictEqual(r.json.restarted, true);
+    r = await web('GET', '/bacnet-sim/api/state'); assert.deepStrictEqual(r.json.devices.map(d => d.inst), [1001, 1002, 1003]);
+    r = await web('POST', '/bacnet-sim/api/clear-devices', {}); assert.strictEqual(r.status, 200); assert.strictEqual((await web('GET', '/bacnet-sim/api/state')).json.devices.length, 0);
+    await stop(srv); srv = await start(); assert.strictEqual((await web('GET', '/bacnet-sim/api/state')).json.devices.length, 0, 'empty list survives a restart of the program');
+    r = await web('POST', '/bacnet-sim/api/ede-import', { files: ff, mode: 'add' }); assert.strictEqual(r.json.devices.length, 3); r = await web('POST', '/bacnet-sim/api/restart', {}); assert.strictEqual(r.json.devices, 3);
+    await stop(srv); ok('import page served; EDE import (replace/add), clear and restart work over HTTP; an empty device list persists');
+
+    // --- --network override and port conflict message
+    srv = await start(['--network', '2468']); assert.strictEqual((await web('GET', '/bacnet-sim/api/state')).json.network, 2468); await stop(srv); ok('--network overrides the stored network');
+    const hold = dgram.createSocket('udp4'); await new Promise(res => hold.bind(UDP, '127.0.0.1', res));
+    const c2 = cp.spawn(entry.endsWith('.js') ? process.execPath : entry, (entry.endsWith('.js') ? [entry] : []).concat(['--config', cfgFile]), { cwd: dir }); let o2 = ''; c2.stderr.on('data', d => o2 += d); c2.stdout.on('data', d => o2 += d);
+    const code2 = await new Promise(res => c2.on('exit', res)); hold.close(); assert.strictEqual(code2, 1); assert.ok(/already in use/.test(o2)); ok('clear error and exit code 1 when the UDP port is taken');
+    console.log('\n' + n + ' checks passed'); fs.rmSync(dir, { recursive: true, force: true });
+  } catch (e) { console.error('\nFAILED:', e.stack || e); console.error('--- program output ---\n' + srv.output()); try { srv.kill('SIGKILL'); } catch (x) { } process.exit(1); }
+})();

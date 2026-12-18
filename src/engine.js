@@ -1,0 +1,1580 @@
+// ============================================================================
+// BACnet/IP virtual-router simulator engine - Node-RED function node (3 outputs)
+// One UDP port (IP side) <-> router <-> virtual BACnet network with one device per 1-byte MAC. Also a BBMD with a foreign device table.
+//   out1: UDP datagrams  {payload:Buffer, ip, port}           -> udp out
+//   out2: HTTP responses (admin API / UI)
+//   out3: persistence    {payload:<json string>}              -> file node
+// Inputs (msg.topic / shape):
+//   UDP datagram   : Buffer payload + msg.ip/msg.port (from the udp in node)
+//   'tick'         : 1 s inject - runs simulation, COV scan, retries, autosave
+//   'load'         : persisted state JSON string from file-in
+//   'load-default' : state file missing -> build default devices
+//   HTTP           : msg.req / msg.res from http-in nodes
+// (the codec `B` is prepended to this file by build-flow.js)
+// ============================================================================
+const E = B.enc, OT = B.OT, OTN = B.OTN, P = B.PID;
+const PORT = __PORT__, MASTER = PORT;
+const S = context.get('S') || (() => {
+  const s = { devices: [], subs: [], pending: [], log: [], inv: 0, stats: { rx: 0, tx: 0, errors: 0 }, dirty: false, iAmMode: 'unicast', lastTick: Date.now(), tickN: 0 };
+  context.set('S', s); return s;
+})();
+S.cfg = S.cfg || { network: __NETWORK__, localWhoIs: true };   // virtual BACnet network behind the router
+S.bind = S.bind || {}; S.alarmQ = S.alarmQ || []; S.askAt = S.askAt || {};   // device bindings learned from I-Am; queued event notifications awaiting address resolution
+S.fdt = S.fdt || []; S.fd = S.fd || { enabled: true, max: 32 };   // BBMD foreign device table (not persisted: clients re-register)
+const out = [[], [], []];
+const ORDER = ['AI', 'AO', 'AV', 'BI', 'BO', 'BV', 'MSI', 'MSO', 'MSV', 'NC', 'SCH', 'TL', 'CAL', 'EE', 'LP', 'LSP', 'LSZ', 'ACC', 'AD', 'AP'];
+const SVC = { 27: 'LifeSafetyOperation', 26: 'ReadRange', 0: 'AcknowledgeAlarm', 29: 'GetEventInformation', 5: 'SubscribeCOV', 12: 'ReadProperty', 14: 'ReadPropertyMultiple', 15: 'WriteProperty' };
+const isAn = t => t === 'AI' || t === 'AO' || t === 'AV';
+const isBin = t => t === 'BI' || t === 'BO' || t === 'BV';
+const isMs = t => t === 'MSI' || t === 'MSO' || t === 'MSV';
+const isInput = t => t === 'AI' || t === 'BI' || t === 'MSI';
+const key = o => o.t + ':' + o.i;
+const pvOf = o => { if (o.pa) { for (const v of o.pa) if (v !== null && v !== undefined) return v; return o.rd; } return o.value; };
+const flagsOf = o => [!!(o.ev && o.ev.state), !!o.fault, false, !!o.oos];   // in-alarm follows the intrinsic event state
+const evState = o => (o.ev ? o.ev.state : 0);   // 0 normal, 2 offnormal, 3 high-limit, 4 low-limit
+const XENC = { CAL: E.bool, EE: E.real, LP: E.real, LSP: E.enum, LSZ: E.enum, ACC: E.uint, AD: E.enum };
+const encVal = (o, v) => XENC[o.t] ? XENC[o.t](v) : isAn(o.t) ? E.real(v) : isBin(o.t) ? E.enum(v) : E.uint(v);
+
+// ------------------------------------------------------------- logging / tx
+function log(dir, svc, src, dst, info) {
+  S.log.push({ ts: new Date().toISOString(), dir, svc, src, dst, info });
+  if (S.log.length > 500) S.log.shift();
+}
+function tx(label, buf, ip, port, svc, info) {
+  out[0].push({ payload: buf, ip, port });
+  S.stats.tx++;
+  log('TX', svc, label, ip + ':' + port, info || '');
+}
+const sendRaw = (_p, buf, ip, port, svc, info) => tx('bbmd:' + PORT, buf, ip, port, svc, info);
+const send = (dev, buf, ip, port, svc, info) => tx(S.cfg.network + ':' + dev.mac, buf, ip, port, svc, info);
+// NPDU routing options for anything a virtual device sends: SNET/SADR = its virtual address; DNET/DADR = peer behind another router (if any)
+const rt = (dev, c) => Object.assign({ snet: S.cfg.network, sadr: Buffer.from([dev.mac]) }, c && c.snet !== undefined ? { dnet: c.snet, dadr: c.sadr } : {});
+function reply(dev, c, apdu, svc, info) {
+  if (apdu.length > Math.min(c.maxApdu, 1476)) { apdu = B.apdu.abort(c.invoke, 4); svc = 'Abort'; info = 'response exceeds APDU size; segmentation not supported'; }
+  send(dev, B.frame(apdu, rt(dev, c)), c.ip, c.port, svc, info);
+}
+
+// ------------------------------------------------------------- object model
+const devIdx = dev => { dev.objs.sort((a, b) => ORDER.indexOf(a.t) - ORDER.indexOf(b.t) || a.i - b.i); dev._idx = {}; for (const o of dev.objs) dev._idx[key(o)] = o; };
+function findObj(dev, oid) {
+  if (oid.type === 8) return (oid.inst === 4194303 || oid.inst === dev.inst) ? { t: 'DEV', i: dev.inst } : null;
+  const t = OTN[oid.type]; return (t && dev._idx[t + ':' + oid.inst]) || null;
+}
+const REQ = {
+  AI: [75, 77, 79, 85, 111, 36, 81, 117, 45, 59, 25, 52, 35, 72, 113, 17, 0, 130], AO: [75, 77, 79, 85, 111, 36, 81, 117, 87, 104], AV: [75, 77, 79, 85, 111, 36, 81, 117],
+  BI: [75, 77, 79, 85, 111, 36, 81, 84, 6, 35, 72, 113, 17, 0, 130], BO: [75, 77, 79, 85, 111, 36, 81, 84, 87, 104], BV: [75, 77, 79, 85, 111, 36, 81],
+  MSI: [75, 77, 79, 85, 111, 36, 81, 74], MSO: [75, 77, 79, 85, 111, 36, 81, 74, 87, 104], MSV: [75, 77, 79, 85, 111, 36, 81, 74],
+  NC: [75, 77, 79, 17, 86, 1, 102],
+  TL: [75, 77, 79, 133, 144, 126, 141, 145, 197, 111, 36, 137, 140, 136, 17, 35, 72, 0, 130], SCH: [75, 77, 79, 85, 32, 174, 54, 88, 111, 103, 81],
+  DEV: [75, 77, 79, 112, 121, 120, 70, 44, 12, 98, 139, 97, 96, 76, 62, 107, 11, 73, 155, 30]
+};
+function propIds(o, which) {
+  if (XO[o.t]) { const x = XREQ[o.t], opt = x[1].filter(p => !(p === 185 && !o.pre)); return which === 105 ? x[0] : which === 80 ? opt : x[0].concat(opt); }
+  const req = REQ[o.t].slice(); let opt = o.t === 'DEV' ? [28, 56, 57, 119, 24] : o.t === 'NC' ? [28] : o.t === 'TL' ? [28, 142, 143, 132, 134] : o.t === 'SCH' ? [28, 123] : [28, 103];
+  if (isAn(o.t)) opt.push(22); if (o.t === 'AI') opt.push(106);
+  if (o.t === 'BI' || o.t === 'BO' || o.t === 'BV') opt.push(4, 46);
+  if (isMs(o.t)) opt.push(110);
+  if (o.pa && !req.includes(87)) opt.push(87, 104);
+  return which === 105 ? req : which === 80 ? opt : req.concat(opt);
+}
+const SERVICES = (() => { const a = Array(41).fill(false); [0, 1, 2, 5, 12, 14, 15, 26, 27, 28, 29, 34, 35, 39].forEach(i => a[i] = true); return a; })();
+const OBJTYPES = (() => { const a = Array(34).fill(false); [0, 1, 2, 3, 4, 5, 6, 8, 9, 12, 13, 14, 15, 17, 19, 20, 21, 22, 23, 30, 33].forEach(i => a[i] = true); return a; })();
+
+function getProp(dev, o, pid) {
+  const T = o.t;
+  if (T === 'DEV') {
+    const d = dev, now = new Date();
+    switch (pid) {
+      case 75: return { b: E.objId(8, d.inst) }; case 77: return { b: E.str(d.name) }; case 79: return { b: E.enum(8) };
+      case 28: return { b: E.str(d.desc || '') }; case 112: return { b: E.enum(0) };
+      case 121: return { b: E.str(d.vendorName) }; case 120: return { b: E.uint(d.vendorId) };
+      case 70: return { b: E.str(d.model) }; case 44: return { b: E.str(d.fw) }; case 12: return { b: E.str(d.appVer) };
+      case 98: return { b: E.uint(1) }; case 139: return { b: E.uint(14) };
+      case 97: return { b: E.bits(SERVICES) }; case 96: return { b: E.bits(OBJTYPES) };
+      case 76: return { a: [E.objId(8, d.inst)].concat(d.objs.map(x => E.objId(OT[x.t], x.i))) };
+      case 62: return { b: E.uint(1476) }; case 107: return { b: E.enum(3) };   // no-segmentation
+      case 11: return { b: E.uint(3000) }; case 73: return { b: E.uint(3) }; case 155: return { b: E.uint(d.dbRev || 1) };
+      case 30: return { b: Buffer.alloc(0) }; // empty list
+      case 56: return { b: E.date(now) }; case 57: return { b: E.time(now) };
+      case 119: return { b: E.int(0) }; case 24: return { b: E.bool(false) };
+    }
+    throw new B.Err('error', 2, 32);
+  }
+  if (XO[T]) return xoProp(dev, o, pid);
+  if (T === 'TL') return tlProp(dev, o, pid);
+  if (T === 'SCH') return schProp(dev, o, pid);
+  if (T === 'NC') {
+    switch (pid) {
+      case 75: return { b: E.objId(15, o.i) }; case 77: return { b: E.str(o.name) }; case 79: return { b: E.enum(15) }; case 28: return { b: E.str(o.desc || '') };
+      case 17: return { b: E.uint(o.nc) };
+      case 86: return { a: o.prio.map(v => E.uint(v)) };
+      case 1: return { b: E.bits(o.ack) };
+      case 102: return { b: Buffer.concat(o.rcpt.map(encDest)) };
+    }
+    throw new B.Err('error', 2, 32);
+  }
+  switch (pid) {
+    case 75: return { b: E.objId(OT[T], o.i) };
+    case 77: return { b: E.str(o.name) };
+    case 79: return { b: E.enum(OT[T]) };
+    case 28: return { b: E.str(o.desc || '') };
+    case 85: return { b: encVal(o, pvOf(o)) };
+    case 111: return { b: E.bits(flagsOf(o)) };
+    case 36: return { b: E.enum(evState(o)) };
+    case 81: return { b: E.bool(!!o.oos) };
+    case 103: return { b: E.enum(o.fault ? 7 : 0) };
+    case 117: if (isAn(T)) return { b: E.enum(o.units === undefined ? 95 : o.units) }; break;
+    case 22: if (isAn(T)) return { b: E.real(o.covInc || 0) }; break;
+    case 106: if (T === 'AI') return { b: E.real(0.01) }; break;
+    case 84: if (T === 'BI' || T === 'BO') return { b: E.enum(0) }; break;
+    case 4: if (isBin(T)) return { b: E.str(o.activeText || 'Active') }; break;
+    case 46: if (isBin(T)) return { b: E.str(o.inactiveText || 'Inactive') }; break;
+    case 74: if (isMs(T)) return { b: E.uint(o.states) }; break;
+    case 110: if (isMs(T)) return { a: (o.stateText || Array.from({ length: o.states }, (_, i) => 'State ' + (i + 1))).map(s => E.str(s)) }; break;
+    case 87: if (o.pa) return { a: o.pa.map(v => v === null || v === undefined ? E.null() : encVal(o, v)) }; break;
+    case 104: if (o.pa) return { b: encVal(o, o.rd) }; break;
+    case 45: if (T === 'AI') return { b: E.real(o.hi) }; break;
+    case 59: if (T === 'AI') return { b: E.real(o.lo) }; break;
+    case 25: if (T === 'AI') return { b: E.real(o.db) }; break;
+    case 52: if (T === 'AI') return { b: E.bits(o.limEn) }; break;
+    case 6: if (T === 'BI') return { b: E.enum(o.av) }; break;
+    case 35: if (o.ev) return { b: E.bits(o.evEn) }; break;
+    case 72: if (o.ev) return { b: E.enum(o.notify) }; break;
+    case 113: if (o.ev) return { b: E.uint(o.td) }; break;
+    case 17: if (o.ev) return { b: E.uint(o.ncls) }; break;
+    case 0: if (o.ev) return { b: E.bits(o.ev.ack) }; break;
+    case 130: if (o.ev) return { a: o.ev.ts.map(tsChoice) }; break;
+  }
+  throw new B.Err('error', 2, 32);
+}
+function propRead(dev, o, pid, idx) {
+  const r = getProp(dev, o, pid);
+  if (r.a) {
+    if (idx === undefined) return Buffer.concat(r.a);
+    if (idx === 0) return E.uint(r.a.length);
+    if (idx < 1 || idx > r.a.length) throw new B.Err('error', 2, 42);
+    return r.a[idx - 1];
+  }
+  if (idx !== undefined) throw new B.Err('error', 2, 50);
+  return r.b;
+}
+const ctxOid = (t, r) => { const x = r.tag(); if (!x.ctx || x.num !== t) throw new B.Err('reject', 4); return r.objid(x); };
+const ctxUint = (n, r) => { const x = r.tag(); if (!x.ctx || x.num !== n) throw new B.Err('reject', 4); return r.uint(x.len); };
+const optCtxUint = (n, r) => { const x = r.peekTag(); if (x && x.ctx && !x.open && !x.close && x.num === n) { r.tag(); return r.uint(x.len); } return undefined; };
+const oname = (o, pid, idx) => (o.t === 'DEV' ? 'Device:' + o.i : key(o)) + ' ' + (B.PN[pid] || pid) + (idx !== undefined ? '[' + idx + ']' : '');
+
+// ------------------------------------------------------------- services
+function doRP(dev, c, a) {
+  const r = new B.Reader(a.data);
+  const oid = ctxOid(0, r), pid = ctxUint(1, r), idx = optCtxUint(2, r);
+  const o = findObj(dev, oid); const nm = (OTN[oid.type] || oid.type) + ':' + oid.inst;
+  if (!o) throw new B.Err('error', 1, 31);
+  const v = propRead(dev, o, pid, idx);
+  const data = Buffer.concat([E.objId(oid.type, oid.inst, 0), E.enum(pid, 1), idx !== undefined ? E.uint(idx, 2) : Buffer.alloc(0), E.open(3), v, E.close(3)]);
+  return { apdu: B.apdu.complexAck(a.invoke, 12, data), info: oname(o, pid, idx) };
+}
+
+function doRPM(dev, c, a) {
+  const r = new B.Reader(a.data), specs = [];
+  while (!r.eof()) {
+    const oid = ctxOid(0, r); let t = r.tag();
+    if (!(t.ctx && t.open && t.num === 1)) throw new B.Err('reject', 4);
+    const props = [];
+    for (; ;) {
+      t = r.tag();
+      if (t.ctx && t.close && t.num === 1) break;
+      if (!(t.ctx && t.num === 0)) throw new B.Err('reject', 4);
+      const pid = r.uint(t.len); props.push({ pid, idx: optCtxUint(1, r) });
+    }
+    specs.push({ oid, props });
+  }
+  if (!specs.length) throw new B.Err('reject', 5);
+  const parts = [], names = [];
+  for (const sp of specs) {
+    parts.push(E.objId(sp.oid.type, sp.oid.inst, 0), E.open(1));
+    const o = findObj(dev, sp.oid);
+    for (const pr of sp.props) {
+      let ids = [pr.pid];
+      if (o && (pr.pid === 8 || pr.pid === 105 || pr.pid === 80)) ids = propIds(o, pr.pid);
+      for (const pid of ids) {
+        const head = Buffer.concat([E.enum(pid, 2), pr.idx !== undefined ? E.uint(pr.idx, 3) : Buffer.alloc(0)]);
+        try {
+          if (!o) throw new B.Err('error', 1, 31);
+          parts.push(head, E.open(4), propRead(dev, o, pid, pr.idx), E.close(4));
+        } catch (e) {
+          if (!(e instanceof B.Err) || e.kind !== 'error') throw e;
+          parts.push(head, E.open(5), E.enum(e.a), E.enum(e.b), E.close(5));
+        }
+      }
+    }
+    parts.push(E.close(1));
+    names.push((OTN[sp.oid.type] || sp.oid.type) + ':' + sp.oid.inst + '(' + sp.props.map(p => B.PN[p.pid] || p.pid).join(',') + ')');
+  }
+  return { apdu: B.apdu.complexAck(a.invoke, 14, Buffer.concat(parts)), info: names.join(' ') };
+}
+
+function convWrite(o, val) {
+  const bad = () => new B.Err('error', 2, 9);
+  if (isAn(o.t)) { if (val.t !== 'real') throw bad(); return val.v; }
+  if (isBin(o.t)) { if (val.t !== 'enumerated') throw bad(); if (val.v > 1) throw new B.Err('error', 2, 37); return val.v; }
+  if (val.t !== 'unsigned') throw bad(); if (val.v < 1 || val.v > o.states) throw new B.Err('error', 2, 37); return val.v;
+}
+function doWP(dev, c, a) {
+  const r = new B.Reader(a.data);
+  const oid = ctxOid(0, r), pid = ctxUint(1, r), idx = optCtxUint(2, r);
+  let t = r.tag(); if (!(t.ctx && t.open && t.num === 3)) throw new B.Err('reject', 4);
+  const vals = []; let dests = null, sp = null;
+  if (pid === 123) sp = parseWeekly(r);
+  else if (pid === 54) sp = parseRefs(r);
+  else if (pid === 23) sp = parseCal(r);
+  else if (pid === 102) { dests = []; for (; ;) { const p = r.peekTag(); if (!p) throw new B.Err('reject', 4); if (p.ctx && p.close && p.num === 3) { r.tag(); break; } dests.push(readDest(r)); } }
+  else for (; ;) { const p = r.peekTag(); if (!p) throw new B.Err('reject', 4); if (p.ctx && p.close && p.num === 3) { r.tag(); break; } vals.push(r.app()); }
+  const prio = r.eof() ? undefined : optCtxUint(4, r);
+  const o = findObj(dev, oid);
+  if (!o) throw new B.Err('error', 1, 31);
+  if (o.t === 'DEV') { getProp(dev, o, pid); throw new B.Err('error', 2, 40); }
+  getProp(dev, o, pid); // unknown property -> unknown-property
+  if (XO[o.t]) {
+    xoWrite(dev, o, pid, idx, vals, sp, prio); S.dirty = true; afterChange(dev, o);
+    return { apdu: B.apdu.simpleAck(a.invoke, 15), info: oname(o, pid, idx) + (vals.length === 1 && vals[0] ? ' = ' + (vals[0].t === 'null' ? 'NULL' : vals[0].v) : '') + (prio ? ' @' + prio : '') };
+  }
+  if (o.t === 'TL' || o.t === 'SCH') {
+    tlSchWrite(dev, o, pid, idx, vals, sp);
+    S.dirty = true; afterChange(dev, o);
+    return { apdu: B.apdu.simpleAck(a.invoke, 15), info: oname(o, pid, idx) };
+  }
+  if (pid !== 102 && pid !== 86 && vals.length !== 1) throw new B.Err('error', 2, 37);
+  const val = vals[0];
+  switch (pid) {
+    case 85: {
+      if (o.pa) {
+        const p = prio === undefined ? 16 : prio;
+        if (p < 1 || p > 16) throw new B.Err('error', 2, 37);
+        if (p === 6) throw new B.Err('error', 2, 40);           // priority 6 reserved (minimum on/off)
+        o.pa[p - 1] = val.t === 'null' ? null : convWrite(o, val);
+      } else {
+        if (val.t === 'null') throw new B.Err('error', 2, 9);
+        if (isInput(o.t) && !o.oos) throw new B.Err('error', 2, 40);
+        o.value = convWrite(o, val);
+      }
+      break;
+    }
+    case 87: {
+      if (!o.pa) throw new B.Err('error', 2, 40);
+      if (idx === undefined || idx < 1 || idx > 16) throw new B.Err('error', 2, idx === undefined ? 40 : 42);
+      o.pa[idx - 1] = val.t === 'null' ? null : convWrite(o, val); break;
+    }
+    case 104: if (!o.pa) throw new B.Err('error', 2, 40); o.rd = convWrite(o, val); break;
+    case 81: if (val.t !== 'boolean') throw new B.Err('error', 2, 9); o.oos = val.v; break;
+    case 22: if (!isAn(o.t)) throw new B.Err('error', 2, 40); if (val.t !== 'real') throw new B.Err('error', 2, 9); if (val.v < 0) throw new B.Err('error', 2, 37); o.covInc = val.v; break;
+    case 28: if (val.t !== 'string') throw new B.Err('error', 2, 9); o.desc = val.v; break;
+    case 45: case 59: case 25: if (o.t !== 'AI') throw new B.Err('error', 2, 40); if (val.t !== 'real') throw new B.Err('error', 2, 9); if (pid === 25 && val.v < 0) throw new B.Err('error', 2, 37); o[pid === 45 ? 'hi' : pid === 59 ? 'lo' : 'db'] = val.v; break;
+    case 52: if (o.t !== 'AI') throw new B.Err('error', 2, 40); o.limEn = bitsOf(val, 2); break;
+    case 6: if (o.t !== 'BI') throw new B.Err('error', 2, 40); if (val.t !== 'enumerated') throw new B.Err('error', 2, 9); if (val.v > 1) throw new B.Err('error', 2, 37); o.av = val.v; break;
+    case 35: if (!o.ev) throw new B.Err('error', 2, 40); o.evEn = bitsOf(val, 3); break;
+    case 72: if (!o.ev) throw new B.Err('error', 2, 40); if (val.t !== 'enumerated') throw new B.Err('error', 2, 9); if (val.v > 1) throw new B.Err('error', 2, 37); o.notify = val.v; break;
+    case 113: if (!o.ev) throw new B.Err('error', 2, 40); if (val.t !== 'unsigned') throw new B.Err('error', 2, 9); o.td = val.v; break;
+    case 17: if (!o.ev) throw new B.Err('error', 2, 40); if (val.t !== 'unsigned') throw new B.Err('error', 2, 9); if (val.v > 4194303) throw new B.Err('error', 2, 37); o.ncls = val.v; break;
+    case 86: {
+      if (o.t !== 'NC') throw new B.Err('error', 2, 40);
+      const chk = v => { if (v.t !== 'unsigned') throw new B.Err('error', 2, 9); if (v.v > 255) throw new B.Err('error', 2, 37); return v.v; };
+      if (idx === undefined) { if (vals.length !== 3) throw new B.Err('error', 2, 37); o.prio = vals.map(chk); }
+      else { if (idx < 1 || idx > 3) throw new B.Err('error', 2, idx === 0 ? 40 : 42); if (vals.length !== 1) throw new B.Err('error', 2, 37); o.prio[idx - 1] = chk(vals[0]); }
+      break;
+    }
+    case 1: if (o.t !== 'NC') throw new B.Err('error', 2, 40); o.ack = bitsOf(val, 3); break;
+    case 102: if (o.t !== 'NC') throw new B.Err('error', 2, 40); o.rcpt = dests; break;
+    default: throw new B.Err('error', 2, 40);
+  }
+  S.dirty = true; afterChange(dev, o);
+  return { apdu: B.apdu.simpleAck(a.invoke, 15), info: oname(o, pid, idx) + ' = ' + (val ? (val.t === 'null' ? 'NULL' : val.t === 'bitstring' ? '[' + [...bitsOf(val, (val.v.length - 1) * 8 - val.v[0])].map(Number).join('') + ']' : val.v) : dests ? dests.length + ' destinations' : vals.map(v => v.v).join(',')) + (prio ? ' @' + prio : '') };
+}
+
+// ------------------------------------------------------------- intrinsic alarming + notification classes
+const STATE_NAME = ['normal', 'fault', 'offnormal', 'high-limit', 'low-limit'];
+const bitsOf = (val, n) => {
+  if (!val || val.t !== 'bitstring') throw new B.Err('error', 2, 9);
+  const nb = (val.v.length - 1) * 8 - val.v[0]; if (nb !== n) throw new B.Err('error', 2, 37);
+  return Array.from({ length: n }, (_, i) => !!(val.v[1 + (i >> 3)] & (0x80 >> (i & 7))));
+};
+function tsChoice(ms) {                                   // BACnetTimeStamp CHOICE datetime [2]; null = unspecified (0xFF wildcards)
+  if (!ms) return Buffer.concat([E.open(2), E.dateRaw([255, 255, 255, 255]), E.timeRaw([255, 255, 255, 255]), E.close(2)]);
+  const d = new Date(ms); return Buffer.concat([E.open(2), E.date(d), E.time(d), E.close(2)]);
+}
+function initAlarm(o) {                                   // defaults: every intrinsic alarm DISABLED (event-enable all false)
+  if (o.t === 'AI') { o.hi ??= 100; o.lo ??= 0; o.db ??= 1; o.limEn ??= [true, true]; }
+  if (o.t === 'BI') { o.av ??= 1; }
+  if (o.t === 'AI' || o.t === 'BI') {
+    o.evEn ??= [false, false, false]; o.notify ??= 0; o.td ??= 0; o.ncls ??= 1;
+    o.ev ??= {}; o.ev.state ??= 0; o.ev.ack ??= [true, true, true]; o.ev.ts ??= [null, null, null]; o.ev.pend = null;
+  }
+}
+function mkNC(i) {
+  return { t: 'NC', i, nc: i, name: 'NotificationClass_' + i, desc: i === 1 ? 'Critical alarms (acknowledgement required)' : i === 2 ? 'Minor alarms and events (no acknowledgement)' : i === 3 ? 'Trend log buffer-ready notifications (no acknowledgement)' : 'Notification class ' + i,
+    prio: i === 1 ? [100, 100, 200] : i === 2 || i === 3 ? [192, 192, 224] : [255, 255, 255], ack: i === 1 ? [true, true, false] : [false, false, false], rcpt: [] };
+}
+function ensureAlarmObjs(dev) {
+  for (const o of dev.objs) { initAlarm(o); if (XO[o.t]) xoInit(o); }
+  if (!dev.objs.some(x => x.t === 'TL')) dev.objs.push(mkTL(1, dev));      // one trend log and one schedule per device
+  if (!dev.objs.some(x => x.t === 'SCH')) dev.objs.push(mkSCH(1));
+  for (const i of [1, 2, 3]) if (!dev.objs.some(x => x.t === 'NC' && x.i === i)) dev.objs.push(mkNC(i));
+  for (const o of dev.objs) if (o.t === 'TL') initTL(o);
+}
+const ncOf = (dev, o) => dev.objs.find(x => x.t === 'NC' && x.nc === o.ncls);
+
+// BACnetDestination <-> internal {days[7], from[4], to[4], rcpt:{inst}|{net:0,mac:hex}, proc, conf, trans[3]}
+function encDest(d) {
+  const rc = d.rcpt.inst !== undefined ? E.objId(8, d.rcpt.inst, 0) : Buffer.concat([E.open(1), E.uint(d.rcpt.net || 0), E.octets(Buffer.from(d.rcpt.mac, 'hex')), E.close(1)]);
+  return Buffer.concat([E.bits(d.days), E.timeRaw(d.from), E.timeRaw(d.to), rc, E.uint(d.proc), E.bool(d.conf), E.bits(d.trans)]);
+}
+function readDest(r) {
+  const days = bitsOf(r.app(), 7), from = r.app(), to = r.app();
+  if (from.t !== 'time' || to.t !== 'time') throw new B.Err('error', 2, 9);
+  const t = r.tag(); let rc;
+  if (t.ctx && !t.open && t.num === 0) { const x = r.objid(t); if (x.type !== 8) throw new B.Err('error', 2, 37); rc = { inst: x.inst }; }
+  else if (t.ctx && t.open && t.num === 1) {
+    const net = r.app(), mac = r.app(), cl = r.tag();
+    if (net.t !== 'unsigned' || mac.t !== 'octets' || !(cl.close && cl.num === 1)) throw new B.Err('error', 2, 9);
+    if (net.v !== 0 || mac.v.length !== 6) throw new B.Err('error', 2, 37);          // only local IP:port address recipients are supported
+    rc = { net: 0, mac: mac.v.toString('hex') };
+  } else throw new B.Err('reject', 4);
+  const proc = r.app(), conf = r.app(), trans = bitsOf(r.app(), 3);
+  if (proc.t !== 'unsigned' || conf.t !== 'boolean') throw new B.Err('error', 2, 9);
+  return { days, from: [...from.v], to: [...to.v], rcpt: rc, proc: proc.v, conf: conf.v, trans };
+}
+const hms = (s, dflt) => { if (s === undefined) return dflt; const p = String(s).split(':').map(Number); if (p.length < 2 || p.some(isNaN)) throw new Error('bad time ' + s); return [p[0], p[1], p[2] || 0, 0]; };
+function normDest(j) {                                    // JSON form -> internal
+  const d = { days: j.days || Array(7).fill(true), from: hms(j.from, [0, 0, 0, 0]), to: hms(j.to, [23, 59, 59, 99]), proc: j.process === undefined ? 1 : Number(j.process), conf: j.confirmed !== false, trans: j.transitions || [true, true, true] };
+  if (d.days.length !== 7 || d.trans.length !== 3) throw new Error('days needs 7 and transitions 3 booleans');
+  if (j.device !== undefined) d.rcpt = { inst: Number(j.device) };
+  else if (j.address) {
+    const m = String(j.address).match(/^(\d+)\.(\d+)\.(\d+)\.(\d+):(\d+)$/); if (!m) throw new Error('address must be ip:port');
+    const b = Buffer.alloc(6); for (let i = 0; i < 4; i++) b[i] = Number(m[i + 1]); b.writeUInt16BE(Number(m[5]), 4); d.rcpt = { net: 0, mac: b.toString('hex') };
+  } else throw new Error('recipient needs "device" (instance) or "address" (ip:port)');
+  return d;
+}
+const two = n => String(n === 255 ? 0 : n).padStart(2, '0');
+function destJson(d) {
+  const j = { process: d.proc, confirmed: d.conf, transitions: d.trans, days: d.days, from: [d.from[0], d.from[1], d.from[2]].map(two).join(':'), to: [d.to[0], d.to[1], d.to[2]].map(two).join(':') };
+  if (d.rcpt.inst !== undefined) j.device = d.rcpt.inst; else { const b = Buffer.from(d.rcpt.mac, 'hex'); j.address = b.slice(0, 4).join('.') + ':' + b.readUInt16BE(4); }
+  return j;
+}
+function applyAlarm(o, j) {                               // JSON config of intrinsic reporting parameters
+  if (!o.ev) throw new Error(key(o) + ' does not support intrinsic reporting (AI and BI only)');
+  const num = (v, n) => { const x = Number(v); if (!isFinite(x)) throw new Error(n + ' must be a number'); return x; }, arr = (v, n, l) => { if (!Array.isArray(v) || v.length !== l) throw new Error(n + ' needs ' + l + ' booleans'); return v.map(Boolean); };
+  if (j.highLimit !== undefined) { if (!isOOR(o)) throw new Error('highLimit: out-of-range objects only'); o.hi = num(j.highLimit, 'highLimit'); }
+  if (j.lowLimit !== undefined) { if (!isOOR(o)) throw new Error('lowLimit: out-of-range objects only'); o.lo = num(j.lowLimit, 'lowLimit'); }
+  if (j.deadband !== undefined) { if (!isOOR(o)) throw new Error('deadband: out-of-range objects only'); o.db = Math.max(0, num(j.deadband, 'deadband')); }
+  if (j.limitEnable !== undefined) { if (!isOOR(o)) throw new Error('limitEnable: out-of-range objects only'); o.limEn = arr(j.limitEnable, 'limitEnable [low,high]', 2); }
+  if (j.alarmValue !== undefined) { if (isOOR(o)) throw new Error('alarmValue: change-of-state objects only'); o.av = num(j.alarmValue, 'alarmValue') ? 1 : 0; }
+  if (j.eventEnable !== undefined) o.evEn = arr(j.eventEnable, 'eventEnable [toOffnormal,toFault,toNormal]', 3);
+  if (j.enabled !== undefined) o.evEn = j.enabled ? [true, true, true] : [false, false, false];
+  if (j.notifyType !== undefined) { const n = j.notifyType === 'alarm' || j.notifyType === 0 ? 0 : j.notifyType === 'event' || j.notifyType === 1 ? 1 : -1; if (n < 0) throw new Error('notifyType must be alarm|event'); o.notify = n; }
+  if (j.timeDelay !== undefined) o.td = Math.max(0, Math.round(num(j.timeDelay, 'timeDelay')));
+  if (j.notificationClass !== undefined) o.ncls = Math.round(num(j.notificationClass, 'notificationClass'));
+}
+function applyNC(o, j) {
+  if (j.recipients !== undefined) { if (!Array.isArray(j.recipients)) throw new Error('recipients must be an array'); o.rcpt = j.recipients.map(normDest); }
+  if (j.priority !== undefined) { if (!Array.isArray(j.priority) || j.priority.length !== 3 || j.priority.some(v => !(v >= 0 && v <= 255))) throw new Error('priority needs 3 values 0-255'); o.prio = j.priority.map(Number); }
+  if (j.ackRequired !== undefined) { if (!Array.isArray(j.ackRequired) || j.ackRequired.length !== 3) throw new Error('ackRequired needs 3 booleans'); o.ack = j.ackRequired.map(Boolean); }
+}
+const alarmJson = o => ({ object: key(o), name: o.name, eventState: STATE_NAME[o.ev.state], enabled: o.evEn.some(Boolean), eventEnable: o.evEn, highLimit: o.hi, lowLimit: o.lo, deadband: o.db, limitEnable: o.limEn, alarmValue: o.av,
+  notifyType: o.notify ? 'event' : 'alarm', timeDelay: o.td, notificationClass: o.ncls, ackedTransitions: o.ev.ack, forced: !!o.alarm });
+
+// --- detection (OUT_OF_RANGE for AI, CHANGE_OF_STATE for BI)
+function evalAlarm(dev, o, now) {
+  if (!o.ev) return;
+  const ev = o.ev, on = o.evEn.some(Boolean), pv = pvOf(o), s = ev.state;
+  let want;
+  if (o.alarm) want = isOOR(o) ? 3 : 2;                                        // manually forced
+  else if (!on) want = 0;                                                           // intrinsic reporting disabled
+  else if (isOOR(o)) {
+    const lowEn = o.limEn[0], highEn = o.limEn[1];
+    if (s === 0) want = highEn && pv > o.hi ? 3 : lowEn && pv < o.lo ? 4 : 0;
+    else if (s === 3) want = !highEn ? 0 : lowEn && pv < o.lo ? 4 : pv < o.hi - o.db ? 0 : 3;
+    else want = !lowEn ? 0 : highEn && pv > o.hi ? 3 : pv > o.lo + o.db ? 0 : 4;
+  } else want = pv === o.av ? 2 : 0;
+  if (want === s) { ev.pend = null; return; }
+  if (!(o.alarm || !on || !o.td)) {                                                 // time delay: condition must persist
+    if (!ev.pend || ev.pend.to !== want) ev.pend = { to: want, since: now };
+    if (now - ev.pend.since < o.td * 1000) return;
+  }
+  ev.pend = null;
+  const idx = want === 0 ? 2 : 0, nc = ncOf(dev, o), notify = on && o.evEn[idx];
+  ev.state = want; ev.ts[idx] = now; ev.ack[idx] = !(notify && nc && nc.ack[idx]);
+  S.dirty = true;
+  log('SYS', 'EventState', key(o), '', STATE_NAME[s] + ' -> ' + STATE_NAME[want] + ' (PV ' + pv + ')' + (notify ? '' : ' [no notification: ' + (on ? 'transition disabled' : 'intrinsic reporting disabled') + ']'));
+  if (notify) raise(dev, o, s, want, idx, now, nc);
+}
+const afterChange = (dev, o) => { evalAlarm(dev, o, Date.now()); covScan(dev, o); };
+
+// --- ConfirmedEventNotification
+function raise(dev, o, from, to, idx, now, nc, br) {
+  if (!nc) { log('SYS', 'EventNotification', key(o), '', 'notification class ' + o.ncls + ' does not exist - nothing sent'); return; }
+  const pv = pvOf(o), d0 = new Date(now), wd = (d0.getDay() + 6) % 7, sec = d0.getHours() * 3600 + d0.getMinutes() * 60 + d0.getSeconds();
+  const ts = a => (a[0] === 255 ? 0 : a[0]) * 3600 + (a[1] === 255 ? 0 : a[1]) * 60 + (a[2] === 255 ? 0 : a[2]);
+  let evType, vals, text;
+  if (br) {
+    evType = 10;                                                                      // BUFFER_READY
+    vals = Buffer.concat([E.open(10), E.open(0), E.objId(20, o.i, 0), E.enum(131, 1), E.objId(8, dev.inst, 3), E.close(0), E.uint(br.prev, 1), E.uint(br.cur, 2), E.close(10)]);
+    text = key(o) + ' ' + o.name + ': buffer ready, ' + br.n + ' new records (sequence ' + (br.prev + 1) + ' to ' + br.cur + ')';
+  } else if (isOOR(o)) {
+    evType = 5;                                                                       // OUT_OF_RANGE
+    const lim = (to === 3 || (to === 0 && from === 3)) ? o.hi : o.lo;
+    vals = Buffer.concat([E.open(5), E.real(pv, 0), E.bits(flagsOf(o), 1), E.real(o.db, 2), E.real(lim, 3), E.close(5)]);
+  } else {
+    evType = 1;                                                                       // CHANGE_OF_STATE
+    vals = Buffer.concat([E.open(1), E.open(0), E.enum(pv, 1), E.close(0), E.bits(flagsOf(o), 1), E.close(1)]);
+  }
+  if (!text) text = key(o) + ' ' + o.name + ': ' + STATE_NAME[from] + ' to ' + STATE_NAME[to] + ' (value ' + pv + ')';
+  const body = proc => Buffer.concat([E.uint(proc, 0), E.objId(8, dev.inst, 1), E.objId(OT[o.t], o.i, 2), E.open(3), tsChoice(now), E.close(3), E.uint(nc.nc, 4), E.uint(nc.prio[idx], 5), E.enum(evType, 6), E.str(text, 7),
+    E.enum(o.notify, 8), E.bool(!!nc.ack[idx], 9), E.enum(from, 10), E.enum(to, 11), E.open(12), vals, E.close(12)]);
+  let n = 0;
+  for (const d of nc.rcpt) {
+    if (!d.trans[idx] || !d.days[wd] || sec < ts(d.from) || sec > ts(d.to) + 1) continue;
+    n++; deliver(dev, d, body(d.proc), key(o));
+  }
+  log('SYS', 'EventNotification', key(o), 'class ' + nc.nc, (br ? 'buffer-ready' : STATE_NAME[from] + ' -> ' + STATE_NAME[to]) + ': ' + n + ' of ' + nc.rcpt.length + ' recipients selected');
+}
+function nextInv(ip, port) { for (let i = 0; i < 256; i++) { S.inv = (S.inv + 1) & 255; if (!S.pending.some(p => p.inv === S.inv && p.ip === ip && p.port === port)) break; } return S.inv; }
+const addrOf = rc => { const b = Buffer.from(rc.mac, 'hex'); return { ip: b.slice(0, 4).join('.'), port: b.readUInt16BE(4) }; };
+function deliver(dev, d, data, what) {
+  if (d.rcpt.inst !== undefined && S.devices.some(x => x.inst === d.rcpt.inst)) { log('SYS', 'EventNotification', what, '', 'recipient device ' + d.rcpt.inst + ' is a simulated device - skipped'); return; }
+  const it = { dev: dev.inst, d, data, what, since: Date.now(), asked: 0 };
+  const b = d.rcpt.inst !== undefined ? S.bind[d.rcpt.inst] : addrOf(d.rcpt);
+  if (b) return sendEvent(it, b);
+  if (S.alarmQ.length >= 200) S.alarmQ.shift();
+  S.alarmQ.push(it); askBinding(it);
+}
+function sendEvent(it, b) {
+  const dev = S.devices.find(x => x.inst === it.dev); if (!dev) return;
+  let inv, apdu;
+  if (it.d.conf) { inv = nextInv(b.ip, b.port); apdu = B.apdu.confirmedReq(inv, 2, it.data); } else apdu = B.apdu.unconfirmedReq(3, it.data);
+  const buf = B.frame(apdu, Object.assign({ expectReply: it.d.conf }, rt(dev, b)));
+  send(dev, buf, b.ip, b.port, it.d.conf ? 'ConfirmedEventNotification' : 'UnconfirmedEventNotification', it.what + (it.d.rcpt.inst !== undefined ? ' -> device ' + it.d.rcpt.inst : '') + (it.d.conf ? ' invoke=' + inv : ''));
+  if (it.d.conf) S.pending.push({ inv, buf, dev: dev.inst, ip: b.ip, port: b.port, tries: 0, next: Date.now() + 3000, svc: 'ConfirmedEventNotification' });
+}
+function askBinding(it) {                                 // find a device recipient: broadcast Who-Is and ask every foreign device directly
+  const inst = it.d.rcpt.inst, now = Date.now(); if (inst === undefined || (S.askAt[inst] && now - S.askAt[inst] < 5000)) return;
+  S.askAt[inst] = now; const apdu = B.apdu.whoIs(inst, inst);
+  tx('bbmd:' + PORT, B.frame(apdu, { bcast: true, dnet: 0xFFFF }), '255.255.255.255', PORT, 'Who-Is', 'locating recipient device ' + inst);
+  for (const e of S.fdt) tx('bbmd:' + PORT, B.frame(apdu), e.ip, e.port, 'Who-Is', 'locating recipient device ' + inst + ' (foreign device)');
+}
+function flushQueue() {
+  const now = Date.now();
+  S.alarmQ = S.alarmQ.filter(it => {
+    const b = S.bind[it.d.rcpt.inst]; if (b) { sendEvent(it, b); return false; }
+    if (now - it.since > 60000) { log('SYS', 'EventNotification', it.what, '', 'recipient device ' + it.d.rcpt.inst + ' never answered Who-Is - notification dropped'); return false; }
+    askBinding(it); return true;
+  });
+}
+function learnIAm(c, a) {
+  try {
+    const x = new B.Reader(a.data).app(); if (x.t !== 'objid' || x.v.type !== 8 || S.devices.some(d => d.inst === x.v.inst)) return;
+    S.bind[x.v.inst] = { ip: c.ip, port: c.port, snet: c.snet, sadr: c.sadr }; if (S.alarmQ.length) flushQueue();
+  } catch (e) { /* malformed I-Am */ }
+}
+
+// --- AcknowledgeAlarm / GetEventInformation
+function doAckAlarm(dev, c, a) {
+  const r = new B.Reader(a.data); ctxUint(0, r); const oid = ctxOid(1, r), st = ctxUint(2, r);
+  const o = findObj(dev, oid); if (!o) throw new B.Err('error', 1, 31); if (!o.ev) throw new B.Err('error', 2, 37);
+  o.ev.ack[st === 0 ? 2 : st === 1 ? 1 : 0] = true; S.dirty = true;
+  return { apdu: B.apdu.simpleAck(a.invoke, 0), info: key(o) + ' acknowledged ' + (STATE_NAME[st] || st) };
+}
+function doGetEventInfo(dev, c, a) {
+  const r = new B.Reader(a.data); let last = null;
+  if (!r.eof()) { const t = r.tag(); if (t.ctx && t.num === 0) last = r.objid(t); }
+  const items = dev.objs.filter(o => o.ev && (o.ev.state !== 0 || o.ev.ack.some(x => !x)));
+  let start = 0; if (last) { const i = items.findIndex(o => OT[o.t] === last.type && o.i === last.inst); if (i >= 0) start = i + 1; }
+  const parts = [E.open(0)]; let size = 0, more = false;
+  for (const o of items.slice(start)) {
+    const nc = ncOf(dev, o), pr = nc ? nc.prio : [255, 255, 255];
+    const b = Buffer.concat([E.objId(OT[o.t], o.i, 0), E.enum(o.ev.state, 1), E.bits(o.ev.ack, 2), E.open(3), ...o.ev.ts.map(tsChoice), E.close(3), E.enum(o.notify, 4), E.bits(o.evEn, 5), E.open(6), ...pr.map(v => E.uint(v)), E.close(6)]);
+    if (size + b.length > 900) { more = true; break; } parts.push(b); size += b.length;
+  }
+  parts.push(E.close(0), E.bool(more, 1));
+  return { apdu: B.apdu.complexAck(a.invoke, 29, Buffer.concat(parts)), info: (items.length - start) + ' active/unacknowledged' };
+}
+
+// ------------------------------------------------------------- COV
+function covValues(o) { return Buffer.concat([E.enum(85, 0), E.open(2), encVal(o, pvOf(o)), E.close(2), E.enum(111, 0), E.open(2), E.bits(flagsOf(o)), E.close(2)]); }
+function covNotify(dev, o, sub) {
+  const remain = sub.expires ? Math.max(1, Math.ceil((sub.expires - Date.now()) / 1000)) : 0;
+  const data = Buffer.concat([E.uint(sub.proc, 0), E.objId(8, dev.inst, 1), E.objId(OT[o.t], o.i, 2), E.uint(remain, 3), E.open(4), covValues(o), E.close(4)]);
+  let apdu, inv;
+  if (sub.confirmed) { inv = nextInv(sub.ip, sub.port); apdu = B.apdu.confirmedReq(inv, 1, data); } else apdu = B.apdu.unconfirmedReq(2, data);
+  const buf = B.frame(apdu, rt(dev, sub));
+  send(dev, buf, sub.ip, sub.port, (sub.confirmed ? 'Confirmed' : 'Unconfirmed') + 'COVNotification', key(o) + ' PV=' + pvOf(o));
+  sub.lastPv = pvOf(o); sub.lastFl = flagsOf(o).join();
+  if (sub.confirmed) S.pending.push({ inv, buf, dev: dev.inst, ip: sub.ip, port: sub.port, tries: 0, next: Date.now() + 3000, sub });
+}
+function covScan(dev, o) {
+  const k = key(o), pv = pvOf(o), fl = flagsOf(o).join();
+  for (const s of S.subs) {
+    if (s.dev !== dev.inst || s.obj !== k) continue;
+    const chg = (isAn(o.t) || o.t === 'LP') ? (o.covInc > 0 ? Math.abs(pv - s.lastPv) >= o.covInc : pv !== s.lastPv) : pv !== s.lastPv;
+    if (chg || fl !== s.lastFl) covNotify(dev, o, s);
+  }
+}
+function doSubCOV(dev, c, a) {
+  const r = new B.Reader(a.data);
+  const proc = ctxUint(0, r), oid = ctxOid(1, r);
+  let confirmed, life;
+  let x = r.peekTag(); if (x && x.ctx && x.num === 2 && !x.open) { r.tag(); confirmed = r.uint(x.len) !== 0; }
+  life = optCtxUint(3, r);
+  const o = findObj(dev, oid);
+  if (!o) throw new B.Err('error', 1, 31);
+  if (o.t === 'DEV' || o.t === 'NC' || o.t === 'EE') throw new B.Err('error', 5, 43);
+  const k = key(o);
+  S.subs = S.subs.filter(s => !(s.dev === dev.inst && s.obj === k && s.ip === c.ip && s.port === c.port && s.proc === proc));
+  const ack = B.apdu.simpleAck(a.invoke, 5);
+  if (confirmed === undefined && life === undefined)
+    return { apdu: ack, info: k + ' cancel proc=' + proc };
+  const sub = { dev: dev.inst, obj: k, ip: c.ip, port: c.port, snet: c.snet, sadr: c.sadr, proc, confirmed: !!confirmed, expires: life ? Date.now() + life * 1000 : 0, lastPv: undefined, lastFl: '' };
+  S.subs.push(sub);
+  return { apdu: ack, info: k + ' proc=' + proc + (sub.confirmed ? ' confirmed' : ' unconfirmed') + ' life=' + (life || 'indefinite'), after: () => covNotify(dev, o, sub) };
+}
+
+// ------------------------------------------------------------- UDP receive
+function whoIs(c, a, only) {
+  let lo = 0, hi = 4194303;
+  if (a.data && a.data.length) {
+    const r = new B.Reader(a.data); let t = r.tag();
+    if (!(t.ctx && t.num === 0)) return; lo = r.uint(t.len);
+    t = r.tag(); if (!(t.ctx && t.num === 1)) return; hi = r.uint(t.len);
+  }
+  log('RX', 'Who-Is', c.ip + ':' + c.port + (c.snet !== undefined ? ' (net ' + c.snet + ')' : ''), 'bbmd:' + PORT + (c.fd ? ' (foreign device)' : c.bcast ? ' (bcast)' : ''), (a.data.length ? lo + '-' + hi : 'global'));
+  for (const d of only ? [only] : S.devices) {
+    if (d.inst < lo || d.inst > hi) continue;
+    const apdu = B.apdu.iAm(d.inst, 1476, 3, d.vendorId);
+    if (S.iAmMode === 'broadcast' && !c.fd && !only)       // global broadcast I-Am with SNET/SADR = virtual address
+      send(d, B.frame(apdu, { bcast: true, dnet: 0xFFFF, snet: S.cfg.network, sadr: Buffer.from([d.mac]) }), '255.255.255.255', PORT, 'I-Am', 'device ' + d.inst + ' (global broadcast)');
+    else send(d, B.frame(apdu, rt(d, c)), c.ip, c.port, 'I-Am', 'device ' + d.inst);
+  }
+}
+function ackIn(c, a) {
+  const i = S.pending.findIndex(p => p.inv === a.invoke && p.ip === c.ip && p.port === c.port);
+  const nm = { 2: 'SimpleACK', 5: 'Error', 6: 'Reject', 7: 'Abort' }[a.type];
+  log('RX', nm, c.ip + ':' + c.port, 'bbmd:' + PORT, 'invoke=' + a.invoke);
+  if (i >= 0) S.pending.splice(i, 1);
+}
+function confirmed(c, a, dev) {
+  if (!dev) return;
+  c.invoke = a.invoke; c.maxApdu = a.maxApdu;
+  const name = SVC[a.svc] || 'Service' + a.svc, src = c.ip + ':' + c.port, dst = S.cfg.network + ':' + dev.mac;
+  if (a.seg) { send(dev, B.frame(B.apdu.abort(a.invoke, 4), rt(dev, c)), c.ip, c.port, 'Abort', 'segmented request not supported'); return; }
+  try {
+    const fn = { 27: doLifeSafetyOp, 12: doRP, 14: doRPM, 15: doWP, 26: doReadRange, 5: doSubCOV, 0: doAckAlarm, 29: doGetEventInfo }[a.svc];
+    if (!fn) throw new B.Err('reject', 9);
+    const res = fn(dev, c, a);
+    log('RX', name, src, dst, res.info);
+    reply(dev, c, res.apdu, name + '-ACK', res.info);
+    if (res.after) res.after();
+  } catch (e) {
+    let apdu, kind;
+    if (e instanceof B.Err) {
+      kind = e.kind;
+      apdu = e.kind === 'error' ? B.apdu.error(a.invoke, a.svc, e.a, e.b) : e.kind === 'reject' ? B.apdu.reject(a.invoke, e.a) : B.apdu.abort(a.invoke, e.a);
+    } else if (e instanceof RangeError) { kind = 'reject'; apdu = B.apdu.reject(a.invoke, 4); }
+    else { kind = 'error'; S.stats.errors++; node.warn(e.stack || e.message); apdu = B.apdu.error(a.invoke, a.svc, 0, 0); }
+    log('RX', name, src, dst, 'FAILED ' + e.message);
+    send(dev, B.frame(apdu, rt(dev, c)), c.ip, c.port, kind.charAt(0).toUpperCase() + kind.slice(1), e.message);
+  }
+}
+// ------------------------------------------------------------- trend log (type 20), ReadRange (service 26) and schedule (type 17)
+const TLTYPE = ['polled', 'cov', 'triggered'];
+const WILD4 = [255, 255, 255, 255];
+const dtEnc = ms => { if (!ms) return Buffer.concat([E.dateRaw(WILD4), E.timeRaw(WILD4)]); const d = new Date(ms); return Buffer.concat([E.date(d), E.time(d)]); };
+function dtDec(dv, tv) {                                  // BACnetDateTime as two application values -> ms (null when the date is a wildcard)
+  if (!dv || !tv || dv.t !== 'date' || tv.t !== 'time') throw new B.Err('error', 2, 9);
+  const d = dv.v, t = tv.v; if (d[0] === 255) return null;
+  return new Date(d[0] + 1900, (d[1] > 12 ? 1 : d[1]) - 1, d[2] > 31 ? 1 : d[2], t[0] === 255 ? 0 : t[0], t[1] === 255 ? 0 : t[1], t[2] === 255 ? 0 : t[2]).getTime();
+}
+const encRef = r => Buffer.concat([E.objId(r.type, r.inst, 0), E.enum(r.pid || 85, 1), r.idx !== undefined ? E.uint(r.idx, 2) : Buffer.alloc(0), r.dev !== undefined ? E.objId(8, r.dev, 3) : Buffer.alloc(0)]);
+
+// ---- trend log
+function mkTL(i, dev) {
+  const src = dev ? (['AI:1', 'AV:1', 'BI:1'].find(k => dev.objs.some(x => key(x) === k)) || '') : '';
+  return initTL({ t: 'TL', i, name: 'TrendLog_' + i, desc: 'Trend log', en: true, src, ltype: 'polled', intv: 6000, size: 500, stopFull: false, start: null, stop: null, buf: [], total: 0 });
+}
+function initTL(o) {                                           // buffer-ready (intrinsic) reporting defaults: disabled, class 3 (also upgrades older state files)
+  o.thr ??= 50; o.rsn ??= 0; o.lastN ??= 0; o.evEn ??= [false, false, false]; o.notify ??= 1; o.ncls ??= 3; o.ts ??= [null, null, null];
+  return o;
+}
+function tlRec(src) { return { ts: Date.now(), k: isAn(src.t) ? 'real' : isBin(src.t) ? 'enum' : 'uint', v: pvOf(src), sf: flagsOf(src) }; }
+function tlPush(o, rec) { o.buf.push(rec); o.total++; o.rsn++; while (o.buf.length > o.size) o.buf.shift(); S.dirty = true; }
+function tlSetEnable(o, en) { en = !!en; if (en === o.en) return; o.en = en; tlPush(o, { ts: Date.now(), k: 'status', v: [!en, false, false] }); }   // log-status record: log-disabled
+function tlClear(o) { o.buf = []; tlPush(o, { ts: Date.now(), k: 'status', v: [!o.en, true, false] }); }                                               // log-status record: buffer-purged
+function tlNotify(dev, o, now) {                          // BUFFER_READY: Records_Since_Notification reached Notification_Threshold (0 = never)
+  if (!o.thr || o.rsn < o.thr) return;
+  const prev = o.lastN, cur = o.total, on = o.evEn[2], nc = ncOf(dev, o), n = o.rsn;
+  o.lastN = cur; o.rsn = 0; S.dirty = true;
+  if (!on) { log('SYS', 'EventState', key(o), '', 'buffer ready (' + n + ' new records) [no notification: to-normal reporting disabled]'); return; }
+  o.ts[2] = now; log('SYS', 'EventState', key(o), '', 'buffer ready: ' + n + ' new records, sequence ' + (prev + 1) + '..' + cur);
+  raise(dev, o, 0, 0, 2, now, nc, { prev, cur, n });
+}
+function tlTick(dev, o, now) {
+  tlNotify(dev, o, now);
+  if (!o.en) return;
+  if (o.stopFull && o.buf.length >= o.size) { o.en = false; return; }
+  if ((o.start && now < o.start) || (o.stop && now >= o.stop)) return;
+  const src = o.src && dev._idx[o.src]; if (!src) return;
+  if (o.ltype === 'cov') {
+    const pv = pvOf(src), fl = flagsOf(src).join(), ci = isAn(src.t) ? (src.covInc || 0) : 0;
+    if (o._lp === undefined || (ci > 0 ? Math.abs(pv - o._lp) >= ci : pv !== o._lp) || fl !== o._lf) { o._lp = pv; o._lf = fl; tlPush(o, tlRec(src)); }
+  } else if (o.ltype === 'polled') {
+    if (o._next === undefined || now >= o._next) { o._next = now + Math.max(1000, o.intv * 10); tlPush(o, tlRec(src)); }   // Log_Interval is in 1/100 s
+  }
+  if (o.stopFull && o.buf.length >= o.size) o.en = false;
+}
+function encRec(x) {                                      // BACnetLogRecord
+  const d = new Date(x.ts), p = [E.open(0), E.date(d), E.time(d), E.close(0), E.open(1)];
+  if (x.k === 'real') p.push(E.real(x.v, 2)); else if (x.k === 'enum') p.push(E.enum(x.v, 3)); else if (x.k === 'uint') p.push(E.uint(x.v, 4)); else if (x.k === 'status') p.push(E.bits(x.v, 0));
+  p.push(E.close(1)); if (x.sf) p.push(E.bits(x.sf, 2));
+  return Buffer.concat(p);
+}
+function tlProp(dev, o, pid) {
+  switch (pid) {
+    case 75: return { b: E.objId(20, o.i) }; case 77: return { b: E.str(o.name) }; case 79: return { b: E.enum(20) }; case 28: return { b: E.str(o.desc || '') };
+    case 133: return { b: E.bool(!!o.en) }; case 144: return { b: E.bool(!!o.stopFull) }; case 126: return { b: E.uint(o.size) };
+    case 141: return { b: E.uint(o.buf.length) }; case 145: return { b: E.uint(o.total) }; case 197: return { b: E.enum(TLTYPE.indexOf(o.ltype)) };
+    case 111: return { b: E.bits([false, false, false, false]) }; case 36: return { b: E.enum(0) };
+    case 142: return { b: dtEnc(o.start) }; case 143: return { b: dtEnc(o.stop) }; case 134: return { b: E.uint(o.intv) };
+    case 132: { const s = o.src ? o.src.split(':') : null; return { b: encRef(s ? { type: OT[s[0]], inst: Number(s[1]) } : { type: 0, inst: 4194303 }) }; }
+    case 137: return { b: E.uint(o.thr) }; case 140: return { b: E.uint(o.rsn) }; case 136: return { b: E.uint(o.lastN) };
+    case 17: return { b: E.uint(o.ncls) }; case 35: return { b: E.bits(o.evEn) }; case 72: return { b: E.enum(o.notify) };
+    case 0: return { b: E.bits([true, true, true]) }; case 130: return { a: o.ts.map(tsChoice) };
+    case 131: throw new B.Err('error', 2, 27);            // Log_Buffer is only readable through ReadRange
+  }
+  throw new B.Err('error', 2, 32);
+}
+function doReadRange(dev, c, a) {
+  const r = new B.Reader(a.data);
+  const oid = ctxOid(0, r), pid = ctxUint(1, r), idx = optCtxUint(2, r);
+  const o = findObj(dev, oid); if (!o) throw new B.Err('error', 1, 31);
+  if (o.t !== 'TL' || pid !== 131) { if (!(o.t === 'TL' && pid !== 131)) getProp(dev, o, pid); throw new B.Err('error', 2, 22); }   // unknown property, or not a list
+  if (idx !== undefined) throw new B.Err('error', 2, 50);
+  let rg = null;
+  if (!r.eof()) {
+    const x = r.tag(); if (!(x.ctx && x.open)) throw new B.Err('reject', 4);
+    if (x.num === 3 || x.num === 6) { const ref = r.app(), cnt = r.app(); if (ref.t !== 'unsigned' || cnt.t !== 'signed') throw new B.Err('reject', 4); rg = { kind: x.num === 3 ? 'pos' : 'seq', ref: ref.v, cnt: cnt.v }; }
+    else if (x.num === 7) { const d = r.app(), tm = r.app(), cnt = r.app(); if (cnt.t !== 'signed') throw new B.Err('reject', 4); rg = { kind: 'time', ref: dtDec(d, tm), cnt: cnt.v }; }
+    else throw new B.Err('reject', 4);
+    const cl = r.tag(); if (!(cl.ctx && cl.close && cl.num === x.num)) throw new B.Err('reject', 4);
+  }
+  const n = o.buf.length, firstSeq = o.total - n + 1; let s = 0, e = n - 1, back = false;
+  if (rg) {
+    const cnt = rg.cnt;
+    if (rg.kind === 'time') {
+      const ref = rg.ref === null ? 0 : rg.ref;
+      if (cnt >= 0) { s = o.buf.findIndex(x => x.ts > ref); if (s < 0) s = n; e = Math.min(n - 1, s + cnt - 1); }
+      else { let l = -1; o.buf.forEach((x, i) => { if (x.ts < ref) l = i; }); e = l; s = Math.max(0, e + cnt + 1); back = true; }
+    } else {
+      const p = rg.kind === 'pos' ? rg.ref - 1 : rg.ref - firstSeq;
+      if (cnt >= 0) { s = Math.max(0, p); e = Math.min(n - 1, p + cnt - 1); } else { e = Math.min(n - 1, p); s = Math.max(0, e + cnt + 1); back = true; }
+    }
+  }
+  const budget = Math.min(a.maxApdu || 1476, 1476) - 40, items = []; let used = 0;
+  if (!back) { for (let i = s; i <= e; i++) { const b = encRec(o.buf[i]); if (used + b.length > budget) { e = i - 1; break; } items.push(b); used += b.length; } }
+  else { for (let i = e; i >= s; i--) { const b = encRec(o.buf[i]); if (used + b.length > budget) { s = i + 1; break; } items.unshift(b); used += b.length; } }
+  const has = items.length > 0, more = back ? s > 0 : e < n - 1;
+  const data = [E.objId(oid.type, oid.inst, 0), E.enum(131, 1), E.bits([has && s === 0, has && e === n - 1, more], 3), E.uint(items.length, 4), E.open(5), ...items, E.close(5)];
+  if (has) data.push(E.uint(firstSeq + s, 6));
+  return { apdu: B.apdu.complexAck(a.invoke, 26, Buffer.concat(data)), info: key(o) + ' Log_Buffer' + (rg ? ' ' + rg.kind + ' ref=' + (rg.kind === 'time' ? new Date(rg.ref || 0).toISOString().slice(11, 19) : rg.ref) + ' count=' + rg.cnt : '') + ' -> ' + items.length + ' of ' + n };
+}
+
+// ---- schedule
+const encTV = v => v.t === 'real' ? E.real(v.v) : v.t === 'enumerated' ? E.enum(v.v) : v.t === 'unsigned' ? E.uint(v.v) : v.t === 'signed' ? E.int(v.v) : v.t === 'boolean' ? E.bool(v.v) : E.null();
+function normTV(v) {                                      // decoded application value -> stored schedule value
+  if (!v) throw new B.Err('error', 2, 9);
+  if (v.t === 'null') return { t: 'null' };
+  if (['real', 'enumerated', 'unsigned', 'signed', 'boolean'].includes(v.t)) return { t: v.t, v: v.v };
+  if (v.t === 'double') return { t: 'real', v: v.v };
+  throw new B.Err('error', 2, 9);
+}
+function mkSCH(i) {
+  const wk = [[], [], [], [], [], [], []];
+  for (let d = 0; d < 5; d++) wk[d] = [{ tm: [7, 0, 0, 0], v: { t: 'enumerated', v: 1 } }, { tm: [18, 0, 0, 0], v: { t: 'enumerated', v: 0 } }];
+  return { t: 'SCH', i, name: 'Schedule_' + i, desc: 'Weekly schedule', oos: false, dflt: { t: 'enumerated', v: 0 }, wp: 15, eff: null, refs: [], wk, value: 0 };
+}
+const encDay = day => Buffer.concat([E.open(0), ...day.flatMap(e => [E.timeRaw(e.tm), encTV(e.v)]), E.close(0)]);
+function schProp(dev, o, pid) {
+  switch (pid) {
+    case 75: return { b: E.objId(17, o.i) }; case 77: return { b: E.str(o.name) }; case 79: return { b: E.enum(17) }; case 28: return { b: E.str(o.desc || '') };
+    case 85: return { b: encTV(o._pv || o.dflt) };
+    case 32: return { b: Buffer.concat(o.eff ? [E.dateRaw(o.eff.from), E.dateRaw(o.eff.to)] : [E.dateRaw(WILD4), E.dateRaw(WILD4)]) };
+    case 123: return { a: o.wk.map(encDay) };
+    case 174: return { b: encTV(o.dflt) }; case 54: return { b: Buffer.concat(o.refs.map(encRef)) }; case 88: return { b: E.uint(o.wp) };
+    case 111: return { b: E.bits([false, false, false, !!o.oos]) }; case 103: return { b: E.enum(0) }; case 81: return { b: E.bool(!!o.oos) };
+  }
+  throw new B.Err('error', 2, 32);
+}
+const dnum = (a, hi) => { const y = a[0] === 255 ? (hi ? 9999 : 0) : a[0] + 1900, m = a[1] > 12 ? (hi ? 12 : 1) : a[1], d = a[2] > 31 ? (hi ? 31 : 1) : a[2]; return y * 10000 + m * 100 + d; };
+function schPV(o, now) {
+  if (o.eff) { const n = now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate(); if (n < dnum(o.eff.from, false) || n > dnum(o.eff.to, true)) return o.dflt; }
+  const secs = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds(); let pv = null, best = -1;
+  for (const e of o.wk[(now.getDay() + 6) % 7] || []) { if (e.tm[0] === 255) continue; const ts = e.tm[0] * 3600 + (e.tm[1] === 255 ? 0 : e.tm[1]) * 60 + (e.tm[2] === 255 ? 0 : e.tm[2]); if (ts <= secs && ts >= best) { best = ts; pv = e.v; } }
+  return pv && pv.t !== 'null' ? pv : o.dflt;
+}
+function schApply(dev, o, pv) {                           // write the present value to every referenced property of this device at Priority_For_Writing
+  for (const ref of o.refs) {
+    if ((ref.dev !== undefined && ref.dev !== dev.inst) || (ref.pid || 85) !== 85) continue;
+    const t = OTN[ref.type] && dev._idx[OTN[ref.type] + ':' + ref.inst]; if (!t || t.t === 'NC' || t.t === 'TL' || t.t === 'SCH') continue;
+    let val; const n = Number(pv.v);
+    if (pv.t === 'null') val = null; else if (isAn(t.t)) val = n; else if (isBin(t.t)) val = n ? 1 : 0; else val = Math.min(t.states || 1, Math.max(1, Math.round(n)));
+    if (t.pa) t.pa[o.wp - 1] = val;
+    else if (val !== null && (!isInput(t.t) || t.oos)) { t.value = val; if (t.sim && t.sim.mode !== 'follow') t.sim = { mode: 'static' }; }
+    else continue;
+    afterChange(dev, t);
+  }
+}
+function schTick(dev, o, nowMs) {
+  if (o.oos) return;
+  const pv = schPV(o, new Date(nowMs)), sig = JSON.stringify(pv);
+  if (sig !== o._sig || o._force) { o._sig = sig; o._force = false; o._pv = pv; o.value = pv.t === 'null' ? 0 : Number(pv.v); schApply(dev, o, pv); }
+}
+function parseRefs(r) {                                   // list of BACnetDeviceObjectPropertyReference up to the closing [3]
+  const refs = [];
+  for (; ;) {
+    const p = r.peekTag(); if (!p) throw new B.Err('reject', 4);
+    if (p.ctx && p.close && p.num === 3) { r.tag(); return refs; }
+    const oid = ctxOid(0, r), pid = ctxUint(1, r), idx = optCtxUint(2, r), ref = { type: oid.type, inst: oid.inst, pid };
+    if (idx !== undefined) ref.idx = idx;
+    const q = r.peekTag(); if (q && q.ctx && !q.open && !q.close && q.num === 3) { r.tag(); ref.dev = r.objid(q).inst; }
+    refs.push(ref);
+  }
+}
+function parseWeekly(r) {                                 // list of BACnetDailySchedule up to the closing [3]
+  const days = [];
+  for (; ;) {
+    const p = r.peekTag(); if (!p) throw new B.Err('reject', 4);
+    if (p.ctx && p.close && p.num === 3) { r.tag(); return days; }
+    const op = r.tag(); if (!(op.ctx && op.open && op.num === 0)) throw new B.Err('reject', 4);
+    const day = [];
+    for (; ;) {
+      const q = r.peekTag(); if (!q) throw new B.Err('reject', 4);
+      if (q.ctx && q.close && q.num === 0) { r.tag(); break; }
+      const tm = r.app(), v = r.app(); if (tm.t !== 'time') throw new B.Err('error', 2, 9);
+      day.push({ tm: [...tm.v], v: normTV(v) });
+    }
+    days.push(day);
+  }
+}
+const sortDay = day => day.slice().sort((x, y) => (x.tm[0] * 3600 + x.tm[1] * 60 + x.tm[2]) - (y.tm[0] * 3600 + y.tm[1] * 60 + y.tm[2]));
+function tlSchWrite(dev, o, pid, idx, vals, sp) {         // WriteProperty on TL / SCH objects
+  const bad = c => new B.Err('error', 2, c), v = vals[0];
+  const need = (t) => { if (!v || v.t !== t) throw bad(9); return v.v; };
+  if (pid === 28) { o.desc = need('string'); return; }
+  if (o.t === 'TL') {
+    switch (pid) {
+      case 133: tlSetEnable(o, need('boolean')); return;
+      case 144: o.stopFull = need('boolean'); return;
+      case 134: o.intv = need('unsigned'); return;
+      case 126: { const n = need('unsigned'); if (n < 1 || n > 5000) throw bad(37); o.size = n; while (o.buf.length > n) o.buf.shift(); return; }
+      case 141: if (need('unsigned') !== 0) throw bad(37); tlClear(o); return;
+      case 137: { const n = need('unsigned'); if (n > 65535) throw bad(37); o.thr = n; return; }
+      case 17: { const n = need('unsigned'); if (n > 4194303) throw bad(37); o.ncls = n; return; }
+      case 35: o.evEn = bitsOf(v, 3); return;
+      case 72: { const n = need('enumerated'); if (n > 1) throw bad(37); o.notify = n; return; }
+      case 197: { const n = need('enumerated'); if (n > 2) throw bad(37); o.ltype = TLTYPE[n]; o._lp = undefined; o._next = undefined; return; }
+      case 142: case 143: { if (vals.length !== 2) throw bad(37); o[pid === 142 ? 'start' : 'stop'] = dtDec(vals[0], vals[1]); return; }
+    }
+    throw bad(40);
+  }
+  switch (pid) {
+    case 81: o.oos = need('boolean'); o._force = !o.oos; return;
+    case 85: if (!o.oos) throw bad(40); o._pv = normTV(v); o.value = Number(o._pv.v) || 0; return;
+    case 174: o.dflt = normTV(v); o._force = true; return;
+    case 88: { const n = need('unsigned'); if (n < 1 || n > 16) throw bad(37); o.wp = n; o._force = true; return; }
+    case 32: {
+      if (vals.length !== 2 || vals[0].t !== 'date' || vals[1].t !== 'date') throw bad(9);
+      const f = [...vals[0].v], t = [...vals[1].v], all = x => x.every(b => b === 255);
+      o.eff = all(f) && all(t) ? null : { from: f, to: t }; o._force = true; return;
+    }
+    case 123: {
+      if (idx === undefined) { if (sp.length !== 7) throw bad(37); o.wk = sp.map(sortDay); }
+      else { if (idx < 1 || idx > 7) throw bad(idx === 0 ? 40 : 42); if (sp.length !== 1) throw bad(37); o.wk[idx - 1] = sortDay(sp[0]); }
+      o._force = true; return;
+    }
+    case 54: o.refs = sp; o._force = true; return;
+  }
+  throw bad(40);
+}
+
+// ------------------------------------------------------------- BBMD / foreign devices
+const findFd = a => S.fdt.find(e => e.ip === a.ip && e.port === a.port);
+const ipBytes = (ip, port) => Buffer.from([...ip.split('.').map(Number), port >> 8, port & 255]);
+function fwdToFds(npdu, orig, exclude) {
+  for (const e of S.fdt) {
+    if (exclude && e.ip === exclude.ip && e.port === exclude.port) continue;
+    sendRaw(MASTER, B.bvlc(0x04, Buffer.concat([ipBytes(orig.ip, orig.port), npdu])), e.ip, e.port, 'Forwarded-NPDU', 'to foreign device, origin ' + orig.ip + ':' + orig.port);
+  }
+}
+function bvlcMgmt(msg, f) {
+  const b = msg.payload, from = { ip: msg.ip, port: msg.port }, now = Date.now(), who = from.ip + ':' + from.port;
+  const result = (code, info) => sendRaw(MASTER, B.bvlcResult(code), from.ip, from.port, 'BVLC-Result', '0x' + code.toString(16).padStart(4, '0') + ' ' + info);
+  switch (f.fn) {
+    case 0x05: {                                             // Register-Foreign-Device
+      if (!S.fd.enabled || b.length < 6) return result(0x0030, 'registration refused (' + who + ')');
+      const ttl = b.readUInt16BE(4); let e = findFd(from);
+      if (!e) { if (S.fdt.length >= S.fd.max) return result(0x0030, 'foreign device table full'); e = { ip: from.ip, port: from.port }; S.fdt.push(e); }
+      e.ttl = ttl; e.expires = now + (ttl + 30) * 1000;       // 30 s grace per Annex J
+      log('RX', 'Register-Foreign-Device', who, 'local:' + MASTER, 'ttl=' + ttl + 's');
+      result(0x0000, 'registered ' + who);
+      return irtn({ ip: from.ip, port: from.port });          // announce the router to the new foreign device
+    }
+    case 0x06: {                                             // Read-Foreign-Device-Table
+      log('RX', 'Read-FDT', who, 'local:' + MASTER, S.fdt.length + ' entries');
+      const body = Buffer.concat(S.fdt.map(e => { const r = Buffer.alloc(4); r.writeUInt16BE(e.ttl); r.writeUInt16BE(Math.min(65535, Math.max(0, Math.ceil((e.expires - now) / 1000))), 2); return Buffer.concat([ipBytes(e.ip, e.port), r]); }));
+      return sendRaw(MASTER, B.bvlc(0x07, body), from.ip, from.port, 'Read-FDT-Ack', S.fdt.length + ' entries');
+    }
+    case 0x08: {                                             // Delete-Foreign-Device-Table-Entry
+      if (b.length < 10) return;
+      const ip = `${b[4]}.${b[5]}.${b[6]}.${b[7]}`, port = b.readUInt16BE(8), n = S.fdt.length;
+      S.fdt = S.fdt.filter(e => !(e.ip === ip && e.port === port));
+      log('RX', 'Delete-FDT-Entry', who, 'local:' + MASTER, ip + ':' + port);
+      return result(S.fdt.length < n ? 0x0000 : 0x0050, 'delete ' + ip + ':' + port);
+    }
+  }
+}
+
+// I-Am-Router-To-Network (network message 0x01): advertises the virtual network reachable through this router
+function irtn(c) {
+  tx('bbmd:' + PORT, B.frame(Buffer.from([S.cfg.network >> 8, S.cfg.network & 255]), { netMsg: 0x01 }), c.ip, c.port, 'I-Am-Router-To-Network', 'network ' + S.cfg.network);
+}
+function announceRouter() {
+  tx('bbmd:' + PORT, B.frame(Buffer.from([S.cfg.network >> 8, S.cfg.network & 255]), { bcast: true, netMsg: 0x01 }), '255.255.255.255', PORT, 'I-Am-Router-To-Network', 'network ' + S.cfg.network + ' (broadcast)');
+}
+
+// ------------------------------------------------------------- UDP receive: BVLC -> router -> virtual device
+function rx(msg) {
+  S.stats.rx++;
+  const f = B.parseFrame(msg.payload);
+  if (!f) return;
+  const from = { ip: msg.ip, port: msg.port }, net = S.cfg.network;
+  if (f.fn === 0x05 || f.fn === 0x06 || f.fn === 0x08) return bvlcMgmt(msg, f);
+  if (f.fn === 0x09 && !findFd(from)) { sendRaw(PORT, B.bvlcResult(0x0060), from.ip, from.port, 'BVLC-Result', 'Distribute-Broadcast NAK: ' + from.ip + ':' + from.port + ' not registered'); return; }
+  if (f.npduRaw) {                                           // BBMD behaviour: relay broadcasts to the foreign devices
+    if (f.fn === 0x0B) fwdToFds(f.npduRaw, from, null);
+    if (f.fn === 0x09) fwdToFds(f.npduRaw, from, from);
+  }
+  if (f.snet === net) return;                                // claims to come from our own virtual network (e.g. our own broadcast looped back)
+  const src = f.orig || from;
+  const c = { ip: src.ip, port: src.port, snet: f.snet, sadr: f.sadr, bcast: f.bcast, fd: !!findFd(src) };
+  if (f.fn === 0x09) { c.fd = true; c.bcast = true; }        // answer the foreign device directly (unicast)
+  if (f.netmsg) {                                            // network-layer messages: only Who-Is-Router-To-Network is answered
+    if (f.nmType === 0x00 && (f.nmData.length < 2 || f.nmData.readUInt16BE(0) === net)) { log('RX', 'Who-Is-Router-To-Network', c.ip + ':' + c.port, 'bbmd:' + PORT, f.nmData.length < 2 ? 'any' : 'network ' + net); irtn(c); }
+    return;
+  }
+  if (!f.apdu || !f.apdu.length) return;
+  let dst = 'local';                                         // where the sender addressed the message
+  if (f.dnet !== undefined) {
+    if (f.hop === 0) return;
+    if (f.dnet === 0xFFFF) dst = 'global';
+    else if (f.dnet === net) dst = f.dadr.length === 0 ? 'vbcast' : 'vdev';
+    else return;                                             // some other network: not routable through us
+  }
+  const dev = dst === 'vdev' && f.dadr.length === 1 ? S.devices.find(d => d.mac === f.dadr[0]) : null;
+  const a = B.parseApdu(f.apdu);
+  switch (a.type) {
+    case 0: confirmed(c, a, dev); break;                     // confirmed requests must be addressed to DNET + device MAC
+    case 1: if (a.svc === 0) learnIAm(c, a); else if (a.svc === 8) { if (dst === 'vdev') { if (dev) whoIs(c, a, dev); } else if (dst !== 'local' || c.fd || S.cfg.localWhoIs) whoIs(c, a); } break;
+    case 2: case 5: case 6: case 7: ackIn(c, a); break;
+  }
+}
+
+// ------------------------------------------------------------- more object types
+// Calendar (6), Event Enrollment (9), Loop (12), Life Safety Point (21), Life Safety Zone (22), Accumulator (23), Access Door (30), Access Point (33).
+// Every type has a defaults function (XD); xoInit() fills in whatever a state file or an EDE import leaves out, so older files keep loading.
+const XN = { CAL: 'Calendar', EE: 'EventEnrollment', LP: 'Loop', LSP: 'LifeSafetyPoint', LSZ: 'LifeSafetyZone', ACC: 'Accumulator', AD: 'AccessDoor', AP: 'AccessPoint' };
+const XO = { CAL: 1, EE: 1, LP: 1, LSP: 1, LSZ: 1, ACC: 1, AD: 1, AP: 1 };
+const noEv = () => ({ state: 0, ack: [true, true, true], ts: [null, null, null], pend: null });
+const XD = {
+  CAL: () => ({ desc: 'Calendar', entries: [], value: false, oos: false, fault: false }),
+  EE: () => ({ desc: 'Event enrollment', etype: 5, notify: 0, ncls: 1, ref: 'AI:1', hi: 100, lo: 0, db: 1, limEn: [true, true], av: 1, td: 0, evEn: [false, false, false], ev: noEv(), value: 0, oos: false, fault: false, alarm: false }),
+  LP: () => ({ desc: 'PID loop', value: 0, units: 98, cv: 'AI:1', mv: 'AO:1', spRef: '', sp: 21, action: 1, kp: 2, ki: 0.05, kd: 0, bias: 0, maxOut: 100, minOut: 0, prio: 15, covInc: 1, intv: 1000, oos: false, fault: false }),
+  LSP: () => ({ desc: 'Life safety point', value: 0, tracking: 0, mode: 1, accepted: [0, 1, 2], silenced: 0, opExp: 0, maint: 0, oos: false, fault: false }),
+  LSZ: () => ({ desc: 'Life safety zone', value: 0, tracking: 0, mode: 1, accepted: [0, 1, 2], silenced: 0, opExp: 0, members: [], oos: false, fault: false }),
+  ACC: () => ({ desc: 'Pulse accumulator', value: 0, units: 95, max: 65535, scale: { k: 'float', v: 1 }, rate: 0, lim: 60, vbc: 0, vset: 0, oos: false, fault: false }),
+  AD: () => ({ desc: 'Access door', pa: Array(16).fill(null), rd: 0, doorStatus: 0, lockStatus: 0, secured: 0, lockFault: false, pulse: 30, ext: 100, delay: 0, tooLong: 300, members: [], oos: false, fault: false }),
+  AP: () => ({ desc: 'Access point', authStatus: 1, policy: 0, nPolicies: 1, authMode: 0, evt: 0, tag: 0, evtTime: null, cred: '', doors: [], prio: 15, oos: false, fault: false })
+};
+function xoInit(o) {
+  const d = XD[o.t](); for (const k of Object.keys(d)) if (o[k] === undefined) o[k] = d[k];
+  if (o.name === undefined) o.name = XN[o.t] + '_' + o.i;
+  if (o.t === 'CAL') xoTick(null, o, Date.now(), 0);
+}
+const mkXO = (t, i) => { const o = { t, i }; xoInit(o); return o; };
+const isOOR = o => o.t === 'AI' || (o.t === 'EE' && o.etype === 5);         // out-of-range (limits) rather than change-of-state detection
+const refOf = s => { const m = /^([A-Z]+):(\d+)$/.exec(String(s || '')); return m && OT[m[1]] !== undefined ? { type: OT[m[1]], inst: Number(m[2]) } : null; };
+const encObjRef = (s, c) => { const r = refOf(s); return r ? E.objId(r.type, r.inst, c) : E.objId(0, 4194303, c); };   // BACnetDeviceObjectReference with only the object identifier [1]
+
+// ---- calendar entries: {k:'date', d:[y-1900,m,d,dow]} | {k:'range', from:[4], to:[4]} | {k:'wnd', m, w, d}
+const WILD = 255;
+function dateMatch(p, d) {                                   // BACnetDate pattern (0xFF = any, month 13/14 = odd/even, day 32 = last, 33/34 = odd/even)
+  const y = d.getFullYear() - 1900, m = d.getMonth() + 1, day = d.getDate(), dow = d.getDay() || 7, last = new Date(d.getFullYear(), m, 0).getDate();
+  const ok = (v, x, odd, even, lastv) => v === WILD || v === x || (odd && v === odd && x % 2 === 1) || (even && v === even && x % 2 === 0) || (lastv && v === lastv && x === last);
+  return (p[0] === WILD || p[0] === y) && ok(p[1], m, 13, 14) && ok(p[2], day, 33, 34, 32) && (p[3] === WILD || p[3] === dow);
+}
+function calMatch(e, d) {
+  if (e.k === 'date') return dateMatch(e.d, d);
+  if (e.k === 'range') {
+    const key3 = (a, dflt) => (a[0] === WILD ? dflt[0] : a[0]) * 10000 + (a[1] === WILD || a[1] > 12 ? dflt[1] : a[1]) * 100 + (a[2] === WILD || a[2] > 31 ? dflt[2] : a[2]);
+    const x = (d.getFullYear() - 1900) * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+    return x >= key3(e.from, [0, 1, 1]) && x <= key3(e.to, [255, 12, 31]);
+  }
+  const m = d.getMonth() + 1, day = d.getDate(), dow = d.getDay() || 7, last = new Date(d.getFullYear(), m, 0).getDate();
+  if (!(e.m === WILD || e.m === m || (e.m === 13 && m % 2 === 1) || (e.m === 14 && m % 2 === 0))) return false;
+  if (!(e.d === WILD || e.d === dow)) return false;
+  if (e.w === WILD) return true;
+  return e.w === 6 ? day > last - 7 : Math.ceil(day / 7) === e.w;
+}
+function encCal(e) {
+  if (e.k === 'date') return E.dateRaw(e.d, 0);
+  if (e.k === 'range') return Buffer.concat([E.open(1), E.dateRaw(e.from), E.dateRaw(e.to), E.close(1)]);
+  return E.octets(Buffer.from([e.m, e.w, e.d]), 2);
+}
+function parseCal(r) {                                       // list of BACnetCalendarEntry up to the closing [3]
+  const out = [];
+  for (; ;) {
+    const p = r.peekTag(); if (!p) throw new B.Err('reject', 4);
+    if (p.ctx && p.close && p.num === 3) { r.tag(); return out; }
+    const t = r.tag();
+    if (t.ctx && !t.open && t.num === 0 && t.len === 4) out.push({ k: 'date', d: [...r.raw(4)] });
+    else if (t.ctx && t.open && t.num === 1) {
+      const a = r.app(), b = r.app(), cl = r.tag();
+      if (a.t !== 'date' || b.t !== 'date' || !(cl.close && cl.num === 1)) throw new B.Err('error', 2, 9);
+      out.push({ k: 'range', from: [...a.v], to: [...b.v] });
+    } else if (t.ctx && !t.open && t.num === 2 && t.len === 3) { const x = r.raw(3); out.push({ k: 'wnd', m: x[0], w: x[1], d: x[2] }); }
+    else throw new B.Err('error', 2, 9);
+  }
+}
+const pad2 = n => String(n).padStart(2, '0');
+function dateParts(s) {                                      // 'YYYY-MM-DD' with '*' for any part -> BACnetDate bytes
+  const m = /^(\*|\d{4})-(\*|\d{1,2})-(\*|\d{1,2})$/.exec(String(s).trim()); if (!m) throw new Error('bad date "' + s + '": use YYYY-MM-DD, with * for any part (for example *-12-25)');
+  const y = m[1] === '*' ? WILD : Number(m[1]) - 1900, mo = m[2] === '*' ? WILD : Number(m[2]), d = m[3] === '*' ? WILD : Number(m[3]);
+  if ((mo !== WILD && (mo < 1 || mo > 12)) || (d !== WILD && (d < 1 || d > 31))) throw new Error('bad date "' + s + '"');
+  const dow = y === WILD || mo === WILD || d === WILD ? WILD : (new Date(y + 1900, mo - 1, d).getDay() || 7);
+  return [y, mo, d, dow];
+}
+const dateText = a => (a[0] === WILD ? '*' : a[0] + 1900) + '-' + (a[1] === WILD ? '*' : pad2(a[1])) + '-' + (a[2] === WILD ? '*' : pad2(a[2]));
+const ANY = v => v === WILD ? 'any' : v;
+function calJson(o) {
+  return o.entries.map(e => e.k === 'date' ? { date: dateText(e.d) } : e.k === 'range' ? { from: dateText(e.from), to: dateText(e.to) } : { month: e.m === WILD ? 'any' : e.m === 13 ? 'odd' : e.m === 14 ? 'even' : e.m, week: ANY(e.w), weekday: ANY(e.d) });
+}
+function calParse(list) {
+  if (!Array.isArray(list)) throw new Error('dateList must be an array');
+  const anyN = (v, lo, hi, what, extra) => { if (v === undefined || v === 'any' || v === '*') return WILD; if (extra && extra[v] !== undefined) return extra[v]; const n = Number(v); if (!Number.isInteger(n) || n < lo || n > hi) throw new Error(what + ' must be ' + lo + '-' + hi + ' or "any"'); return n; };
+  return list.map(x => {
+    if (x.date !== undefined) return { k: 'date', d: dateParts(x.date) };
+    if (x.from !== undefined || x.to !== undefined) return { k: 'range', from: dateParts(x.from === undefined ? '*-*-*' : x.from), to: dateParts(x.to === undefined ? '*-*-*' : x.to) };
+    return { k: 'wnd', m: anyN(x.month, 1, 12, 'month', { odd: 13, even: 14 }), w: anyN(x.week, 1, 6, 'week'), d: anyN(x.weekday, 1, 7, 'weekday') };
+  });
+}
+
+// ---- reading
+const eeParams = o => o.etype === 5 ? Buffer.concat([E.open(5), E.uint(o.td, 0), E.real(o.lo, 1), E.real(o.hi, 2), E.real(o.db, 3), E.close(5)])
+  : Buffer.concat([E.open(1), E.uint(o.td, 0), E.open(1), E.enum(o.av, 1), E.close(1), E.close(1)]);
+const XREQ = {
+  CAL: [[75, 77, 79, 85, 23], [28]],
+  EE: [[75, 77, 79, 37, 72, 83, 78, 36, 35, 0, 17, 130, 111], [28, 103]],
+  LP: [[75, 77, 79, 85, 111, 36, 81, 82, 60, 19, 21, 20, 109, 108, 2, 88, 22], [28, 103, 118, 93, 94, 49, 50, 26, 27, 14, 61, 68]],
+  LSP: [[75, 77, 79, 85, 164, 111, 36, 81, 160, 175, 163, 161], [28, 103, 158]],
+  LSZ: [[75, 77, 79, 85, 164, 111, 36, 81, 160, 175, 163, 161, 165], [28, 103]],
+  ACC: [[75, 77, 79, 85, 111, 36, 81, 187, 117, 65], [28, 103, 182, 185, 186, 190, 191]],
+  AD: [[75, 77, 79, 85, 111, 36, 81, 87, 104, 231, 233, 235, 228, 230, 227, 232, 229], [28, 103]],
+  AP: [[75, 77, 79, 111, 36, 81, 260, 255, 289, 261, 247, 322, 250, 249, 246, 88], [28, 103]]
+};
+const xoEvState = o => (o.ev ? o.ev.state : 0);
+function xoProp(dev, o, pid) {
+  const T = o.t, bad = () => new B.Err('error', 2, 32);
+  switch (pid) {
+    case 75: return { b: E.objId(OT[T], o.i) }; case 77: return { b: E.str(o.name) }; case 79: return { b: E.enum(OT[T]) }; case 28: return { b: E.str(o.desc || '') };
+    case 111: return { b: E.bits(flagsOf(o)) }; case 36: return { b: E.enum(xoEvState(o)) }; case 103: return { b: E.enum(o.fault ? 7 : 0) };
+    case 81: if (T !== 'CAL' && T !== 'EE') return { b: E.bool(!!o.oos) }; throw bad();
+  }
+  switch (T) {
+    case 'CAL':
+      if (pid === 85) return { b: E.bool(!!o.value) };
+      if (pid === 23) return { a: o.entries.map(encCal) };
+      break;
+    case 'EE':
+      switch (pid) {
+        case 37: return { b: E.enum(o.etype) }; case 72: return { b: E.enum(o.notify) }; case 83: return { b: eeParams(o) };
+        case 78: { const r = refOf(o.ref) || { type: 0, inst: 4194303 }; return { b: encRef({ type: r.type, inst: r.inst, pid: 85 }) }; }
+        case 35: return { b: E.bits(o.evEn) }; case 0: return { b: E.bits(o.ev.ack) }; case 17: return { b: E.uint(o.ncls) }; case 130: return { a: o.ev.ts.map(tsChoice) };
+      }
+      break;
+    case 'LP': {
+      const rf = s => { const r = refOf(s) || { type: 0, inst: 4194303 }; return encRef({ type: r.type, inst: r.inst, pid: 85 }); };
+      switch (pid) {
+        case 85: return { b: E.real(o.value) }; case 82: return { b: E.enum(o.units) }; case 60: return { b: rf(o.mv) }; case 19: return { b: rf(o.cv) };
+        case 21: return { b: E.real(o._cvv === undefined ? 0 : o._cvv) };
+        case 20: { const c = dev._idx[o.cv]; return { b: E.enum(c && c.units !== undefined ? c.units : 95) }; }
+        case 109: return { b: o.spRef && refOf(o.spRef) ? Buffer.concat([E.open(0), rf(o.spRef), E.close(0)]) : Buffer.alloc(0) };
+        case 108: return { b: E.real(o.sp) }; case 2: return { b: E.enum(o.action) }; case 88: return { b: E.uint(o.prio) }; case 22: return { b: E.real(o.covInc) };
+        case 118: return { b: E.uint(Math.round(o.intv / 10)) }; case 93: return { b: E.real(o.kp) }; case 94: return { b: E.enum(95) };
+        case 49: return { b: E.real(o.ki) }; case 50: return { b: E.enum(101) }; case 26: return { b: E.real(o.kd) }; case 27: return { b: E.enum(73) };
+        case 14: return { b: E.real(o.bias) }; case 61: return { b: E.real(o.maxOut) }; case 68: return { b: E.real(o.minOut) };
+      }
+      break;
+    }
+    case 'LSP': case 'LSZ':
+      switch (pid) {
+        case 85: return { b: E.enum(o.value) }; case 164: return { b: E.enum(o.tracking) }; case 160: return { b: E.enum(o.mode) }; case 175: return { a: o.accepted.map(v => E.enum(v)) };
+        case 163: return { b: E.enum(o.silenced) }; case 161: return { b: E.enum(o.opExp) };
+        case 158: if (T === 'LSP') return { b: E.enum(o.maint) }; break;
+        case 165: if (T === 'LSZ') return { a: o.members.map(s => encObjRef(s, 1)) }; break;
+      }
+      break;
+    case 'ACC':
+      switch (pid) {
+        case 85: return { b: E.uint(o.value) }; case 117: return { b: E.enum(o.units) }; case 65: return { b: E.uint(o.max) };
+        case 187: return { b: o.scale.k === 'float' ? E.real(o.scale.v, 0) : E.int(o.scale.v, 1) };
+        case 185: if (o.pre) return { b: Buffer.concat([E.uint(o.pre.m, 0), E.uint(o.pre.d, 1)]) }; break;
+        case 186: return { b: E.uint(Math.round(o.rate * o.lim / 60)) }; case 182: return { b: E.uint(o.lim) };
+        case 190: return { b: E.uint(o.vbc) }; case 191: return { b: E.uint(o.vset) };
+      }
+      break;
+    case 'AD':
+      switch (pid) {
+        case 85: return { b: E.enum(pvOf(o)) }; case 87: return { a: o.pa.map(v => v === null || v === undefined ? E.null() : E.enum(v)) }; case 104: return { b: E.enum(o.rd) };
+        case 231: return { b: E.enum(o.doorStatus) }; case 233: return { b: E.enum(o.lockStatus) }; case 235: return { b: E.enum(o.secured) };
+        case 228: return { a: o.members.map(s => encObjRef(s, 1)) }; case 230: return { b: E.uint(o.pulse) }; case 227: return { b: E.uint(o.ext) };
+        case 232: return { b: E.uint(o.delay) }; case 229: return { b: E.uint(o.tooLong) };
+      }
+      break;
+    case 'AP':
+      switch (pid) {
+        case 260: return { b: E.enum(o.authStatus) }; case 255: return { b: E.uint(o.policy) }; case 289: return { b: E.uint(o.nPolicies) }; case 261: return { b: E.enum(o.authMode) };
+        case 247: return { b: E.enum(o.evt) }; case 322: return { b: E.uint(o.tag) }; case 250: return { b: tsChoice(o.evtTime) };
+        case 249: { const m = /^(\d+):(\d+)$/.exec(o.cred || ''); return { b: m ? E.objId(Number(m[1]), Number(m[2]), 1) : E.objId(32, 4194303, 1) }; }
+        case 246: return { a: o.doors.map(s => encObjRef(s, 1)) }; case 88: return { b: E.uint(o.prio) };
+      }
+  }
+  throw bad();
+}
+
+// ---- writing (WriteProperty)
+function xoWrite(dev, o, pid, idx, vals, sp, prio) {
+  const T = o.t, bad = c => new B.Err('error', 2, c), v = vals[0];
+  const need = t => { if (!v || v.t !== t) throw bad(9); return v.v; };
+  const en = max => { const x = need('enumerated'); if (x > max) throw bad(37); return x; };
+  const un = (lo, hi) => { const x = need('unsigned'); if (x < lo || x > hi) throw bad(37); return x; };
+  const re = () => need('real');
+  if (pid === 23 && T === 'CAL') { o.entries = sp; xoTick(dev, o, Date.now(), 0); return; }
+  if (vals.length !== 1) throw bad(37);
+  if (pid === 28) { o.desc = need('string'); return; }
+  if (pid === 81 && T !== 'CAL' && T !== 'EE') { o.oos = need('boolean'); return; }
+  switch (T) {
+    case 'EE': if (pid === 17) { o.ncls = un(0, 4194303); return; } if (pid === 35) { o.evEn = bitsOf(v, 3); return; } if (pid === 72) { o.notify = en(1); return; } break;
+    case 'LP':
+      switch (pid) {
+        case 85: if (!o.oos) throw bad(40); o.value = re(); return; case 108: o.sp = re(); return; case 2: o.action = en(1); return; case 88: o.prio = un(1, 16); return;
+        case 22: { const x = re(); if (x < 0) throw bad(37); o.covInc = x; return; } case 93: o.kp = re(); return; case 49: o.ki = re(); return; case 26: o.kd = re(); return;
+        case 14: o.bias = re(); return; case 61: o.maxOut = re(); return; case 68: o.minOut = re(); return;
+      }
+      break;
+    case 'LSP': case 'LSZ':
+      if (pid === 85) { if (!o.oos) throw bad(40); o.value = en(255); return; }
+      if (pid === 160) { const x = en(255); if (!o.accepted.includes(x)) throw bad(37); o.mode = x; return; }
+      break;
+    case 'ACC': if (pid === 85) { if (!o.oos) throw bad(40); o.value = un(0, o.max); return; } if (pid === 65) { o.max = un(1, 4294967295); return; } break;
+    case 'AD': {
+      const conv = x => { if (x.t === 'null') return null; if (x.t !== 'enumerated') throw bad(9); if (x.v > 3) throw bad(37); return x.v; };
+      if (pid === 85) { const p = prio === undefined ? 16 : prio; if (p < 1 || p > 16) throw bad(37); if (p === 6) throw bad(40); o.pa[p - 1] = conv(v); return; }
+      if (pid === 87) { if (idx === undefined || idx < 1 || idx > 16) throw bad(idx === undefined ? 40 : 42); o.pa[idx - 1] = conv(v); return; }
+      if (pid === 104) { o.rd = en(3); return; }
+      if (pid === 230) { o.pulse = un(0, 4294967295); return; } if (pid === 227) { o.ext = un(0, 4294967295); return; } if (pid === 232) { o.delay = un(0, 4294967295); return; } if (pid === 229) { o.tooLong = un(0, 4294967295); return; }
+      break;
+    }
+    case 'AP': if (pid === 261) { o.authMode = en(5); return; } if (pid === 88) { o.prio = un(1, 16); return; } break;
+  }
+  throw bad(40);
+}
+
+// ---- simulation (one call per object per second)
+function xoTick(dev, o, now, dt) {
+  switch (o.t) {
+    case 'CAL': { const d = new Date(now); o.value = o.entries.some(e => calMatch(e, d)); break; }
+    case 'EE': {
+      const t = dev && dev._idx[o.ref]; o.fault = !t || t.t === 'EE';
+      if (!o.fault) { const x = pvOf(t); o.value = typeof x === 'number' ? x : Number(x) || 0; }
+      break;
+    }
+    case 'LP': {
+      const cv = dev._idx[o.cv]; if (!cv) { o._cvv = undefined; break; }
+      const pv = pvOf(cv); o._cvv = typeof pv === 'number' ? pv : Number(pv) || 0;
+      const sr = o.spRef && dev._idx[o.spRef]; if (sr) o.sp = Number(pvOf(sr)) || 0;
+      if (o.oos || o.fault) break;
+      if (o._last && now - o._last < Math.max(1000, o.intv)) break;
+      const dts = o._last ? Math.min(30, (now - o._last) / 1000) : 1; o._last = now;
+      const e = o.action ? o.sp - o._cvv : o._cvv - o.sp, de = o._e === undefined ? 0 : (e - o._e) / dts; o._e = e;
+      const hi = Math.max(o.minOut, o.maxOut), lo = Math.min(o.minOut, o.maxOut);
+      let integ = (o._i || 0) + o.ki * e * dts, out = o.bias + o.kp * e + integ + o.kd * de;
+      if (out > hi) { out = hi; if (e > 0) integ = o._i || 0; } else if (out < lo) { out = lo; if (e < 0) integ = o._i || 0; }      // anti-windup: stop integrating into a limit
+      o._i = integ; out = Math.round(out * 100) / 100;
+      if (out !== o.value) { o.value = out; afterChange(dev, o); }
+      const mv = dev._idx[o.mv];
+      if (mv && mv.t !== 'LP' && !isInput(mv.t)) {
+        if (mv.pa) { if (o.prio !== 6 && mv.pa[o.prio - 1] !== out) { mv.pa[o.prio - 1] = out; afterChange(dev, mv); } }
+        else if (mv.value !== out) { mv.value = out; afterChange(dev, mv); }
+      }
+      break;
+    }
+    case 'LSP': case 'LSZ': if (!o.oos) o.tracking = o.value; break;
+    case 'ACC':
+      if (!o.oos && o.rate > 0 && dt > 0) { o._f = (o._f || 0) + o.rate / 60 * dt; const n = Math.floor(o._f); if (n > 0) { o._f -= n; o.vbc = o.value; o.value = (o.value + n) % (o.max + 1); } }
+      break;
+    case 'AD': {
+      const pv = pvOf(o); if (pv !== o._pv) { o._pv = pv; o._t0 = now; }
+      const el = now - (o._t0 || 0), dl = o.delay * 1000; let unl = false;
+      if (pv === 1) unl = el >= dl; else if (pv === 2 || pv === 3) unl = el >= dl && el < dl + (pv === 2 ? o.pulse : o.ext) * 100;
+      o.lockStatus = o.lockFault ? 2 : unl ? 1 : 0;
+      o.secured = o.lockStatus === 0 && o.doorStatus === 0 ? 0 : o.lockStatus === 2 || o.doorStatus === 2 ? 2 : 1;
+      break;
+    }
+  }
+}
+
+// ---- LifeSafetyOperation (confirmed service 27)
+function doLifeSafetyOp(dev, c, a) {
+  const r = new B.Reader(a.data); ctxUint(0, r); const t = r.tag(); if (!(t.ctx && t.num === 1)) throw new B.Err('reject', 4); r.raw(t.len);
+  const req = ctxUint(2, r); let target = null;
+  if (!r.eof()) { const oid = ctxOid(3, r); target = findObj(dev, oid); if (!target || (target.t !== 'LSP' && target.t !== 'LSZ')) throw new B.Err('error', 1, 31); }
+  if (req > 9) throw new B.Err('error', 2, 37);
+  const list = target ? [target] : dev.objs.filter(o => o.t === 'LSP' || o.t === 'LSZ');
+  for (const o of list) {
+    if (req === 1) o.silenced = 3; else if (req === 2) o.silenced = o.silenced === 2 || o.silenced === 3 ? 3 : 1; else if (req === 3) o.silenced = o.silenced === 1 || o.silenced === 3 ? 3 : 2;
+    else if (req === 7) o.silenced = 0; else if (req === 8) o.silenced = o.silenced === 3 ? 2 : o.silenced === 1 ? 0 : o.silenced; else if (req === 9) o.silenced = o.silenced === 3 ? 1 : o.silenced === 2 ? 0 : o.silenced;
+    else if (req >= 4 && req <= 6 && !o.oos) { o.value = 0; o.silenced = 0; o.opExp = 0; }
+    afterChange(dev, o);
+  }
+  S.dirty = true;
+  return { apdu: B.apdu.simpleAck(a.invoke, 27), info: 'request ' + ['none', 'silence', 'silence-audible', 'silence-visual', 'reset', 'reset-alarm', 'reset-fault', 'unsilence', 'unsilence-audible', 'unsilence-visual'][req] + ' on ' + list.length + ' object(s)' };
+}
+
+// ---- admin API helpers
+const XF = {   // fields that xo-config may set, per type:  [kind, max or length]
+  CAL: {},
+  EE: { etype: ['set', [1, 5]], ref: ['ref'], hi: ['num'], lo: ['num'], db: ['num'], av: ['int', 1], td: ['int'], ncls: ['int'], notify: ['int', 1], evEn: ['bools', 3], limEn: ['bools', 2] },
+  LP: { cv: ['ref'], mv: ['ref'], spRef: ['ref'], sp: ['num'], action: ['int', 1], kp: ['num'], ki: ['num'], kd: ['num'], bias: ['num'], maxOut: ['num'], minOut: ['num'], prio: ['int', 16], covInc: ['num'], intv: ['int'], units: ['int'], oos: ['bool'], fault: ['bool'], value: ['num'] },
+  LSP: { value: ['int', 255], mode: ['int', 255], accepted: ['ints'], silenced: ['int', 3], opExp: ['int', 9], maint: ['int', 3], oos: ['bool'], fault: ['bool'] },
+  LSZ: { value: ['int', 255], mode: ['int', 255], accepted: ['ints'], silenced: ['int', 3], opExp: ['int', 9], members: ['refs'], oos: ['bool'], fault: ['bool'] },
+  ACC: { value: ['int'], max: ['int'], rate: ['num'], lim: ['int'], units: ['int'], vbc: ['int'], vset: ['int'], oos: ['bool'], fault: ['bool'] },
+  AD: { rd: ['int', 3], doorStatus: ['int', 9], lockFault: ['bool'], pulse: ['int'], ext: ['int'], delay: ['int'], tooLong: ['int'], members: ['refs'], oos: ['bool'], fault: ['bool'] },
+  AP: { authStatus: ['int', 6], policy: ['int'], nPolicies: ['int'], authMode: ['int', 5], prio: ['int', 16], doors: ['refs'], cred: ['cred'], oos: ['bool'], fault: ['bool'] }
+};
+function xoJson(o) {
+  const j = JSON.parse(JSON.stringify(o, (k, v) => (k[0] === '_' ? undefined : v)));
+  delete j.t; delete j.i; delete j.ev;
+  if (o.t === 'CAL') { delete j.entries; j.dateList = calJson(o); }
+  if (o.t === 'AD') { j.priorityArray = j.pa; delete j.pa; j.command = pvOf(o); }
+  if (o.t === 'LP') j.controlledValue = o._cvv;
+  if (o.ev) j.eventState = STATE_NAME[o.ev.state];
+  return { object: key(o), type: XN[o.t], fields: j, settable: ['name', 'desc'].concat(Object.keys(XF[o.t]), o.t === 'CAL' ? ['dateList'] : [], o.t === 'AD' ? ['command', 'release'] : [], o.t === 'AP' ? ['accessEvent', 'credential'] : [], o.t === 'ACC' ? ['scale', 'prescale'] : []) };
+}
+function xoApply(dev, o, b) {
+  const num = (v, n) => { const x = Number(v); if (v === '' || v === null || !isFinite(x)) throw new Error(n + ' must be a number'); return x; };
+  const spec = XF[o.t];
+  for (const k of Object.keys(b)) {
+    const v = b[k];
+    if (k === 'name') { o.name = String(v); continue; } if (k === 'desc') { o.desc = String(v); continue; }
+    if (k === 'dateList' && o.t === 'CAL') { o.entries = calParse(v); continue; }
+    if (k === 'command' && o.t === 'AD') { const n = num(v, 'command'); if (!Number.isInteger(n) || n < 0 || n > 3) throw new Error('command must be 0 (lock), 1 (unlock), 2 (pulse unlock) or 3 (extended pulse unlock)'); o.pa[7] = n; continue; }
+    if (k === 'release' && o.t === 'AD') { if (v) o.pa[7] = null; continue; }
+    if (k === 'scale' && o.t === 'ACC') { if (!v || (v.type !== 'float' && v.type !== 'integer')) throw new Error('scale needs {type:"float"|"integer", value:n}'); o.scale = { k: v.type === 'float' ? 'float' : 'int', v: num(v.value, 'scale value') }; continue; }
+    if (k === 'prescale' && o.t === 'ACC') { o.pre = v === null ? null : { m: Math.max(1, Math.round(num(v.multiplier, 'multiplier'))), d: Math.max(1, Math.round(num(v.moduloDivide, 'moduloDivide'))) }; continue; }
+    if (k === 'accessEvent' && o.t === 'AP') { const n = num(v, 'accessEvent'); if (!Number.isInteger(n) || n < 0 || n > 255) throw new Error('accessEvent is a BACnetAccessEvent number (1 = granted, 128 = denied unknown credential ...)'); o.evt = n; o.tag++; o.evtTime = Date.now(); continue; }
+    if (k === 'credential' && o.t === 'AP') { if (v !== '' && !/^\d+:\d+$/.test(String(v))) throw new Error('credential is "objectType:instance", for example "32:7"'); o.cred = String(v); continue; }
+    const f = spec[k]; if (!f) throw new Error('"' + k + '" cannot be set on ' + XN[o.t] + ' (settable: ' + ['name', 'desc'].concat(Object.keys(spec)).join(', ') + ')');
+    const refOk = s => { if (s !== '' && !refOf(s)) throw new Error(k + ' needs an object such as "AI:1"' + (k === 'spRef' ? ' or ""' : '')); return String(s); };
+    switch (f[0]) {
+      case 'num': o[k] = num(v, k); if (k === 'covInc' && o[k] < 0) throw new Error('covInc must be >= 0'); break;
+      case 'int': { const n = num(v, k); if (!Number.isInteger(n) || n < (k === 'prio' ? 1 : 0) || (f[1] !== undefined && n > f[1])) throw new Error(k + ' must be a whole number ' + (k === 'prio' ? 1 : 0) + '-' + (f[1] === undefined ? 'large' : f[1])); o[k] = n; break; }
+      case 'set': { const n = num(v, k); if (!f[1].includes(n)) throw new Error(k + ' must be ' + f[1].join(' or ') + ' (1 = change of state, 5 = out of range)'); o[k] = n; break; }
+      case 'bool': o[k] = !!v; break;
+      case 'ref': o[k] = refOk(v); break;
+      case 'bools': if (!Array.isArray(v) || v.length !== f[1]) throw new Error(k + ' needs ' + f[1] + ' booleans'); o[k] = v.map(Boolean); break;
+      case 'ints': if (!Array.isArray(v) || !v.every(x => Number.isInteger(x) && x >= 0 && x <= 255)) throw new Error(k + ' must be an array of numbers'); o[k] = v.slice(); if (k === 'accepted' && !o.accepted.includes(o.mode) && o.accepted.length) o.mode = o.accepted[0]; break;
+      case 'refs': if (!Array.isArray(v)) throw new Error(k + ' must be an array of objects such as "LSP:1"'); o[k] = v.map(refOk); break;
+      case 'cred': if (v !== '' && !/^\d+:\d+$/.test(String(v))) throw new Error('cred is "type:instance"'); o[k] = String(v); break;
+    }
+  }
+  if (o.t === 'LP') o._i = 0;                                                // retuning restarts the integrator
+}
+
+// ------------------------------------------------------------- device builder
+const COUNTS = { analogInputs: 'AI', analogOutputs: 'AO', analogValues: 'AV', binaryInputs: 'BI', binaryOutputs: 'BO', binaryValues: 'BV', multiStateInputs: 'MSI', multiStateOutputs: 'MSO', multiStateValues: 'MSV' };
+const TYPEKEY = { calendar: 'CAL', eventEnrollment: 'EE', loop: 'LP', lifeSafetyPoint: 'LSP', lifeSafetyZone: 'LSZ', accumulator: 'ACC', accessDoor: 'AD', accessPoint: 'AP', notificationClass: 'NC', trendLog: 'TL', schedule: 'SCH', analogInput: 'AI', analogOutput: 'AO', analogValue: 'AV', binaryInput: 'BI', binaryOutput: 'BO', binaryValue: 'BV', multiStateInput: 'MSI', multiStateOutput: 'MSO', multiStateValue: 'MSV' };
+function mkObj(t, i, simulate) {
+  if (XO[t]) return mkXO(t, i);
+  if (t === 'NC') return mkNC(i);
+  if (t === 'TL') return mkTL(i, null);
+  if (t === 'SCH') return mkSCH(i);
+  const o = { t, i, name: t + '_' + i, desc: 'Simulated ' + t + ' ' + i, oos: false, fault: false, alarm: false };
+  if (isAn(t)) { o.units = 62; o.covInc = 0.5; o.value = 21; }
+  if (isBin(t)) { o.value = 0; }
+  if (isMs(t)) { o.states = 3; o.stateText = ['Off', 'Low', 'High']; o.value = 1; }
+  if (t === 'AO') { o.units = 98; o.covInc = 1; o.pa = Array(16).fill(null); o.rd = 0; }
+  if (t === 'BO') { o.pa = Array(16).fill(null); o.rd = 0; }
+  if (t === 'MSO') { o.pa = Array(16).fill(null); o.rd = 1; }
+  if (simulate) {
+    if (t === 'AI') o.sim = { mode: 'sine', min: 15, max: 30, period: 600 + 37 * (i % 17), phase: i };
+    if (t === 'BI') o.sim = { mode: 'toggle', period: 20 + 3 * (i % 11) };
+    if (t === 'MSI') o.sim = { mode: 'random', period: 30 };
+  }
+  initAlarm(o);
+  return o;
+}
+function presets(dev) {
+  const Pz = (k, patch) => { const o = dev._idx[k]; if (o) Object.assign(o, patch); };
+  Pz('AI:1', { name: 'AHU_SupplyAirTemp', desc: 'Supply air temperature', sim: { mode: 'sine', min: 18, max: 22, period: 900 } });
+  Pz('AI:2', { name: 'Room_Temp', desc: 'Room temperature', sim: { mode: 'sine', min: 20, max: 25, period: 1800, phase: 1 } });
+  Pz('AI:3', { name: 'Room_RH', desc: 'Room relative humidity', units: 29, covInc: 1, sim: { mode: 'sine', min: 40, max: 60, period: 1200, phase: 2 } });
+  Pz('AI:4', { name: 'HeatingValve_Feedback', units: 98, covInc: 1, sim: { mode: 'follow', source: 'AO:1', lag: 8 } });
+  Pz('AI:5', { name: 'SupplyFan_Amps', units: 3, sim: { mode: 'follow', source: 'BO:1', gain: 6.2, lag: 4 } });
+  Pz('AO:1', { name: 'HeatingValve_Cmd', desc: 'Heating valve command' });
+  Pz('BO:1', { name: 'SupplyFan_Cmd', desc: 'Supply fan start/stop', activeText: 'Run', inactiveText: 'Stop' });
+  Pz('BI:1', { name: 'SupplyFan_Status', activeText: 'Running', inactiveText: 'Stopped', sim: { mode: 'follow', source: 'BO:1', delay: 3 } });
+  Pz('BI:2', { name: 'SupplyFan_Fault', activeText: 'Fault', inactiveText: 'Normal', sim: { mode: 'static' } });
+}
+function buildDevice(cfg) {
+  const dev = cfg.objs ? cfg : {
+    inst: cfg.deviceInstance, name: cfg.deviceName || 'SimDevice-' + cfg.deviceInstance, desc: cfg.description || 'BACnet simulator device',
+    vendorId: cfg.vendorId === undefined ? 999 : cfg.vendorId, vendorName: cfg.vendorName || 'Node-RED BACnet Simulator',
+    model: cfg.modelName || 'NR-BACSIM-1', fw: cfg.firmwareRevision || '1.0.0', appVer: cfg.applicationSoftwareVersion || '1.0.0',
+    dbRev: 1, mac: cfg.mac, objs: []
+  };
+  if (!Number.isInteger(dev.inst) || dev.inst < 0 || dev.inst > 4194302) throw new Error('deviceInstance must be 0..4194302');
+  if (S.devices.some(d => d.inst === dev.inst)) throw new Error('duplicate deviceInstance ' + dev.inst);
+  if (!Number.isInteger(dev.mac) || dev.mac < 1 || dev.mac > 254 || S.devices.some(d => d.mac === dev.mac)) {   // 1-byte virtual MAC (255 = broadcast)
+    dev.mac = undefined; for (let m = 1; m <= 254; m++) if (!S.devices.some(d => d.mac === m)) { dev.mac = m; break; }
+  }
+  if (!dev.mac) throw new Error('virtual network full: max 254 devices');
+  if (!cfg.objs) {
+    const sim = cfg.simulate !== false, cnt = cfg.objects || {};
+    for (const k in COUNTS) for (let i = 1; i <= (cnt[k] || 0); i++) dev.objs.push(mkObj(COUNTS[k], i, sim));
+    devIdx(dev); if (sim) presets(dev);
+    for (const d of cfg.objectList || []) {            // explicit objects override/extend
+      const t = TYPEKEY[d.type] || d.type; if (!OT[t] && OT[t] !== 0) throw new Error('unsupported object type ' + d.type);
+      const o = Object.assign(mkObj(t, d.instance, false), d.props || {}, { name: d.name || t + '_' + d.instance });
+      ['desc', 'units', 'value', 'covInc', 'states', 'stateText', 'sim', 'rd', 'prio', 'ack'].forEach(f => { if (d[f] !== undefined) o[f] = d[f]; });
+      if (d.alarm) applyAlarm(o, d.alarm); if (t === 'NC') applyNC(o, d);
+      dev.objs = dev.objs.filter(x => key(x) !== key(o)); dev.objs.push(o);
+    }
+  }
+  ensureAlarmObjs(dev);   // two notification classes per device; alarm defaults for AI/BI (also upgrades older state files)
+  devIdx(dev);
+  S.devices.push(dev); S.dirty = true; return dev;
+}
+function defaultConfig() {
+  return [
+    { deviceInstance: 1001, deviceName: 'AHU-1 Simulator', objects: { analogInputs: 50, analogOutputs: 20, analogValues: 100, binaryInputs: 50, binaryOutputs: 20, binaryValues: 100 } },
+    { deviceInstance: 1002, deviceName: 'VAV-Controller Simulator', objects: { analogInputs: 10, analogOutputs: 5, analogValues: 10, binaryInputs: 10, binaryOutputs: 5, binaryValues: 10, multiStateInputs: 3, multiStateValues: 3 } },
+    { deviceInstance: 1003, deviceName: 'Boiler Simulator', objects: { analogInputs: 8, analogOutputs: 2, binaryInputs: 6, binaryOutputs: 2 } }
+  ];
+}
+function load(msg) {
+  S.devices = []; S.subs = []; S.pending = [];
+  let loaded = false;
+  if (msg.topic === 'load') {
+    try {
+      const j = JSON.parse(String(msg.payload));
+      for (const d of j.devices || []) buildDevice(d);
+      if (j.iAmMode) S.iAmMode = j.iAmMode; if (j.cfg) Object.assign(S.cfg, j.cfg); loaded = Array.isArray(j.devices);
+    } catch (e) { node.warn('state file unreadable, using defaults: ' + e.message); S.devices = []; }
+  }
+  if (!loaded) for (const c of defaultConfig()) buildDevice(c);
+  S.dirty = true;
+  log('SYS', 'Load', '', '', S.devices.length + ' devices on virtual network ' + S.cfg.network + ', UDP port ' + PORT);
+}
+
+// ------------------------------------------------------------- simulation tick
+function simStep(dev, o, t, dt) {
+  const s = o.sim; if (!s || o.pa || o.oos) return;
+  const an = isAn(o.t), bn = isBin(o.t); let v = o.value;
+  switch (s.mode) {
+    case 'ramp': { const lo = s.min ?? 0, hi = s.max ?? 100; s.dir = s.dir || 1; v += s.dir * (s.rate ?? 1) * dt; if (v >= hi) { v = hi; s.dir = -1; } if (v <= lo) { v = lo; s.dir = 1; } break; }
+    case 'random':
+      if (an) { const lo = s.min ?? 0, hi = s.max ?? 100, st = s.step ?? (hi - lo) * 0.05; v = Math.min(hi, Math.max(lo, v + (Math.random() * 2 - 1) * st)); }
+      else if (t >= (s._next || 0)) { s._next = t + (s.period || 30); v = bn ? (Math.random() < 0.5 ? 0 : 1) : 1 + Math.floor(Math.random() * o.states); }
+      break;
+    case 'sine': { const lo = s.min ?? 0, hi = s.max ?? 100; v = (lo + hi) / 2 + (hi - lo) / 2 * Math.sin(2 * Math.PI * t / (s.period || 600) + (s.phase || 0)); if (s.noise) v += (Math.random() - 0.5) * s.noise; break; }
+    case 'toggle': if (t >= (s._next || 0)) { if (s._next) v = 1 - v; s._next = t + (s.period || 30); } break;
+    case 'follow': {
+      const src = dev._idx[s.source]; if (!src) break; const sv = pvOf(src);
+      if (an) { const tg = sv * (s.gain ?? 1) + (s.offset ?? 0); v += (tg - v) * (1 - Math.exp(-dt / (s.lag || 5))); }
+      else { if (sv !== s._p) { s._p = sv; s._since = t; } if (t - (s._since || 0) >= (s.delay || 0)) v = bn && s.invert ? 1 - sv : sv; }
+      break;
+    }
+    default: return;
+  }
+  o.value = an ? Math.round(v * 100) / 100 : v;
+}
+function tick() {
+  const nowMs = Date.now(), t = nowMs / 1000, dt = Math.min(5, Math.max(0.1, (nowMs - S.lastTick) / 1000)); S.lastTick = nowMs; S.tickN++;
+  for (const d of S.devices) for (const o of d.objs) { if (XO[o.t]) xoTick(d, o, nowMs, dt); simStep(d, o, t, dt); evalAlarm(d, o, nowMs); if (o.t === 'TL') tlTick(d, o, nowMs); else if (o.t === 'SCH') schTick(d, o, nowMs); }
+  if (S.alarmQ.length) flushQueue();
+  S.subs = S.subs.filter(s => !s.expires || s.expires > nowMs);
+  S.fdt = S.fdt.filter(e => { if (e.expires > nowMs) return true; log('SYS', 'FDT', '', e.ip + ':' + e.port, 'foreign device registration expired'); return false; });
+  const seen = new Set();
+  for (const s of S.subs) {
+    const k = s.dev + '/' + s.obj; if (seen.has(k)) continue; seen.add(k);
+    const d = S.devices.find(x => x.inst === s.dev), o = d && d._idx[s.obj]; if (o) covScan(d, o);
+  }
+  for (const p of S.pending.slice()) {
+    if (p.next > nowMs) continue;
+    if (p.tries >= 3) { S.pending.splice(S.pending.indexOf(p), 1); log('SYS', 'COV', '', p.ip + ':' + p.port, 'confirmed notification invoke=' + p.inv + ' unacknowledged, dropped'); continue; }
+    p.tries++; p.next = nowMs + 3000; const d = S.devices.find(x => x.inst === p.dev); if (d) send(d, p.buf, p.ip, p.port, (p.svc || 'ConfirmedCOVNotification') + '(retry)', 'invoke=' + p.inv);
+  }
+  if (S.iAmMode === 'broadcast' && S.tickN % 300 === 1) announceRouter();
+  if (S.dirty && S.tickN % 30 === 0) save();
+}
+function save() {
+  S.dirty = false;
+  out[2].push({ payload: JSON.stringify({ version: 3, iAmMode: S.iAmMode, cfg: S.cfg, devices: S.devices }, (k, v) => k[0] === '_' ? undefined : v, 1) });
+}
+
+
+// ------------------------------------------------------------- restart and EDE import
+// restartSim() behaves like stopping and starting the program: the state is written, everything runtime (COV subscriptions, unacknowledged
+// notifications, learned device addresses, simulation counters) is dropped and the devices are rebuilt from the saved form.
+// The BBMD foreign device table is kept, so remote clients stay registered.
+function restartSim(why) {
+  const snap = JSON.parse(JSON.stringify({ iAmMode: S.iAmMode, cfg: S.cfg, devices: S.devices }, (k, v) => (k[0] === '_' ? undefined : v)));
+  S.subs = []; S.pending = []; S.alarmQ = []; S.bind = {}; S.askAt = {}; S.devices = [];
+  for (const d of snap.devices) buildDevice(d);
+  S.tickN = 0; S.lastTick = Date.now(); S.dirty = true; save();
+  log('SYS', 'Restart', '', '', (why || 'restart') + ': ' + S.devices.length + ' devices on virtual network ' + S.cfg.network + ', COV subscriptions cleared');
+}
+const UPD_FIELDS = ['units', 'states', 'stateText', 'activeText', 'inactiveText', 'hi', 'lo', 'maxOut', 'minOut'];
+function mergeDevice(old, neu, opt, rep) {
+  let changed = false;
+  if (neu.name && neu.name !== old.name) { old.name = neu.name; changed = true; }
+  if (neu.desc && neu.desc !== 'BACnet simulator device' && neu.desc !== old.desc) { old.desc = neu.desc; changed = true; }
+  const seen = new Set();
+  for (const n of neu.objs) {
+    const k = key(n), o = old._idx[k]; seen.add(k);
+    if (!o) { old.objs.push(n); rep.added++; changed = true; continue; }
+    if (n._gen) { rep.unchanged++; continue; }                        // NC/SCH/TL the converter invented: never overwrite the real ones
+    const x = n._x || {}; let hit = false;
+    const set = (f, v) => { if (JSON.stringify(o[f]) !== JSON.stringify(v)) { o[f] = v; hit = true; } };
+    if (n.name && n.name !== o.name) set('name', n.name);
+    if (x.desc && n.desc !== o.desc) set('desc', n.desc);
+    for (const f of UPD_FIELDS) if (x[f]) set(f, n[f]);
+    if (x.sim && o.sim && n.sim) { for (const f of ['min', 'max']) if (n.sim[f] !== undefined && o.sim[f] !== n.sim[f]) { o.sim[f] = n.sim[f]; hit = true; } }
+    if (opt.updateValues && x.value) {
+      if (o.pa) { if (o.rd !== n.rd) { o.rd = n.rd; hit = true; } } else set('value', n.value);
+    }
+    if (hit) { rep.updated++; changed = true; } else rep.unchanged++;
+  }
+  if (opt.removeMissing) {
+    const keep = old.objs.filter(o => seen.has(key(o)) || o.t === 'NC' || o.t === 'SCH' || o.t === 'TL');
+    rep.removed += old.objs.length - keep.length; if (keep.length !== old.objs.length) { old.objs = keep; changed = true; }
+  }
+  for (const o of old.objs) { initAlarm(o); if (XO[o.t]) xoInit(o); }
+  devIdx(old);
+  if (changed && !opt.dry) { old.dbRev = (old.dbRev || 1) + 1; S.subs = S.subs.filter(s => s.dev !== old.inst || old._idx[s.obj]); }
+  return changed;
+}
+function edeImport(b) {
+  if (typeof EDE === 'undefined') throw new Error('this build has no EDE converter');
+  const files = (Array.isArray(b.files) ? b.files : []).filter(f => f && typeof f.text === 'string');
+  if (!files.length) throw new Error('no files were uploaded');
+  const mode = b.mode || 'update'; if (!['replace', 'add', 'update'].includes(mode)) throw new Error('mode must be replace, add or update');
+  const opt = { sim: b.sim === 'static' ? 'static' : 'default', network: S.cfg.network, iAm: S.iAmMode, noMac: mode !== 'replace', vendorId: 999, macs: {} };
+  const res = EDE.build(files, opt);
+  const rep = { mode, dryRun: !!b.dryRun, files: res.info, warnings: res.warnings, devices: [], restarted: false };
+  const plan = [];
+  for (const d of res.state.devices) {
+    const old = mode === 'replace' ? null : S.devices.find(x => x.inst === d.inst);
+    const e = { inst: d.inst, name: d.name, objects: d.objs.filter(o => !o._gen).length, action: old ? (mode === 'add' ? 'skipped (already exists)' : 'updated') : 'new' };
+    if (old && mode === 'update') {            // dry run on a copy so the report is the same for Preview and Import
+      const cp = JSON.parse(JSON.stringify(old, (k, v) => (k[0] === '_' ? undefined : v))); devIdx(cp);
+      const r = { added: 0, updated: 0, removed: 0, unchanged: 0 };
+      const nd = JSON.parse(JSON.stringify(d));
+      mergeDevice(cp, nd, { removeMissing: !!b.removeMissing, updateValues: !!b.updateValues, dry: true }, r); Object.assign(e, r);
+    } else if (!old) e.added = d.objs.length;
+    plan.push({ d, old, e }); rep.devices.push(e);
+  }
+  if (mode === 'replace') rep.removedDevices = S.devices.length;
+  else if (b.removeMissingDevices) rep.removedDevices = S.devices.filter(x => !res.state.devices.some(d => d.inst === x.inst)).length;
+  if (b.dryRun) return rep;
+  if (mode === 'replace') { S.devices = []; S.subs = []; S.pending = []; S.alarmQ = []; }
+  else if (b.removeMissingDevices) { const keep = new Set(res.state.devices.map(d => d.inst)); S.devices = S.devices.filter(x => keep.has(x.inst)); S.subs = S.subs.filter(s => keep.has(s.dev)); }
+  for (const p of plan) {
+    if (p.old && mode === 'update') { const r = { added: 0, updated: 0, removed: 0, unchanged: 0 }; mergeDevice(S.devices.find(x => x.inst === p.d.inst), p.d, { removeMissing: !!b.removeMissing, updateValues: !!b.updateValues }, r); }
+    else if (!p.old) { if (mode !== 'replace') p.d.mac = undefined; buildDevice(p.d); }
+  }
+  S.dirty = true;
+  if (b.restart !== false) { restartSim('EDE import (' + mode + ')'); rep.restarted = true; }
+  log('SYS', 'EDE import', '', '', mode + ': ' + rep.devices.map(e => e.inst + ' ' + e.action).join(', '));
+  return rep;
+}
+
+// ------------------------------------------------------------- admin API
+const summary = o => ({ ev: o.ev ? o.ev.state : undefined, ae: o.ev ? o.evEn.some(Boolean) : undefined, k: key(o), name: o.name, units: o.units, value: o.t === 'TL' ? o.buf.length : pvOf(o), oos: !!o.oos, fault: !!o.fault, alarm: !!o.alarm, commandable: !!o.pa, sim: o.t === 'TL' ? (o.en ? o.ltype : 'disabled') : o.t === 'SCH' ? 'schedule' : o.sim ? o.sim.mode : XO[o.t] ? 'object' : 'none', covInc: o.covInc });
+// --- trend log / schedule admin helpers
+const tvJson = v => v.t === 'null' ? { type: 'null', value: null } : { type: v.t, value: v.v };
+const tmStr = tm => [tm[0], tm[1], tm[2]].map(two).join(':');
+const dateStr = a => a[0] === 255 ? null : (a[0] + 1900) + '-' + two(a[1]) + '-' + two(a[2]);
+function schJson(o) {
+  return { object: key(o), name: o.name, outOfService: !!o.oos, presentValue: tvJson(o._pv || o.dflt), default: tvJson(o.dflt), priority: o.wp,
+    effective: o.eff ? { from: dateStr(o.eff.from), to: dateStr(o.eff.to) } : null,
+    targets: o.refs.map(r => ({ object: (OTN[r.type] || r.type) + ':' + r.inst, device: r.dev })),
+    weekly: o.wk.map(d => d.map(e => ({ time: tmStr(e.tm), type: e.v.t, value: e.v.t === 'null' ? null : e.v.v }))) };
+}
+function applySch(o, b) {
+  const num = x => { const n = Number(x); if (!isFinite(n)) throw new Error('value must be a number'); return n; };
+  const mkv = (x, vt) => {
+    if (x !== null && typeof x === 'object') { vt = x.type || vt; x = x.value; }
+    if (x === null || x === undefined || vt === 'null') return { t: 'null' };
+    if (vt === 'boolean') return { t: 'boolean', v: !!x };
+    if (vt === 'real') return { t: 'real', v: num(x) };
+    if (['enumerated', 'unsigned', 'signed'].includes(vt)) { const n = Math.round(num(x)); if (vt !== 'signed' && n < 0) throw new Error(vt + ' value must be >= 0'); return { t: vt, v: n }; }
+    throw new Error('valueType must be real|enumerated|unsigned|signed|boolean');
+  };
+  const vt = b.valueType || (o.dflt.t === 'null' ? 'real' : o.dflt.t);
+  if (b.name) o.name = String(b.name);
+  if (b.valueType && b.default === undefined && o.dflt.t !== 'null') o.dflt = mkv(o.dflt.v, vt);
+  if (b.default !== undefined) o.dflt = mkv(b.default, vt);
+  if (b.weekly !== undefined) {
+    let w = b.weekly;
+    if (!Array.isArray(w)) w = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map(n => (w[n] || []));
+    if (w.length !== 7) throw new Error('weekly needs 7 days, Monday first');
+    o.wk = w.map(day => {
+      if (!Array.isArray(day)) throw new Error('each weekly day must be an array of {time,value}');
+      return sortDay(day.map(e => {
+        if (e.time === undefined) throw new Error('each entry needs a time such as "07:00"');
+        const tm = hms(e.time); if (tm[0] > 23 || tm[1] > 59 || tm[2] > 59 || tm.some(x => x < 0)) throw new Error('bad time ' + e.time);
+        return { tm, v: mkv(e.value, e.type || vt) };
+      }));
+    });
+  }
+  if (b.effective !== undefined) {
+    if (b.effective === null) o.eff = null;
+    else {
+      const d = s => { if (s === null || s === undefined || s === '') return [255, 255, 255, 255]; const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})$/); if (!m) throw new Error('effective dates must be YYYY-MM-DD'); return [Number(m[1]) - 1900, Number(m[2]), Number(m[3]), new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getDay() || 7]; };
+      const f = d(b.effective.from), t = d(b.effective.to); o.eff = f[0] === 255 && t[0] === 255 ? null : { from: f, to: t };
+    }
+  }
+  if (b.targets !== undefined) {
+    if (!Array.isArray(b.targets)) throw new Error('targets must be an array of {object:"BO:1"}');
+    o.refs = b.targets.map(x => {
+      const m = String(x.object).match(/^([A-Z]+):(\d+)$/); if (!m || OT[m[1]] === undefined || m[1] === 'DEV') throw new Error('bad target object ' + x.object);
+      const r = { type: OT[m[1]], inst: Number(m[2]), pid: 85 }; if (x.device !== undefined) r.dev = Number(x.device); return r;
+    });
+  }
+  if (b.priority !== undefined) { const n = Number(b.priority); if (!Number.isInteger(n) || n < 1 || n > 16) throw new Error('priority must be 1..16'); o.wp = n; }
+  if (b.oos !== undefined) o.oos = !!b.oos;
+  o._force = true;
+}
+function tlJson(o, count) {
+  const first = o.total - o.buf.length + 1, n = Math.max(0, Math.min(Number(count) || 50, o.buf.length));
+  return { object: key(o), name: o.name, enabled: !!o.en, source: o.src, loggingType: o.ltype, interval: o.intv / 100, bufferSize: o.size, stopWhenFull: !!o.stopFull,
+    start: o.start ? new Date(o.start).toISOString() : null, stop: o.stop ? new Date(o.stop).toISOString() : null, recordCount: o.buf.length, totalRecordCount: o.total,
+    notification: { threshold: o.thr, recordsSinceNotification: o.rsn, lastNotifiedRecord: o.lastN, class: o.ncls, enabled: o.evEn.some(Boolean), eventEnable: o.evEn, notifyType: o.notify ? 'event' : 'alarm' },
+    records: o.buf.slice(o.buf.length - n).reverse().map((x, i) => ({ seq: first + o.buf.length - 1 - i, time: new Date(x.ts).toISOString(), kind: x.k, value: x.k === 'status' ? ['log-disabled', 'buffer-purged', 'log-interrupted'].filter((_, j) => x.v[j]) : x.v, statusFlags: x.sf ? x.sf.map(Number).join('') : undefined })) };
+}
+function applyTL(dev, o, b) {
+  const ts = x => { if (x === null || x === '') return null; const t = Date.parse(x); if (isNaN(t)) throw new Error('bad date/time ' + x); return t; };
+  if (b.name) o.name = String(b.name);
+  if (b.source !== undefined) {
+    if (b.source !== '') { const s = dev._idx[b.source]; if (!s) throw new Error('unknown source object ' + b.source); if (['NC', 'TL', 'SCH'].includes(s.t)) throw new Error('source must be an AI/AO/AV/BI/BO/BV/MSI/MSO/MSV object'); }
+    o.src = b.source; o._lp = undefined;
+  }
+  if (b.loggingType !== undefined) { if (!['polled', 'cov'].includes(b.loggingType)) throw new Error('loggingType must be polled|cov'); o.ltype = b.loggingType; o._lp = undefined; o._next = undefined; }
+  if (b.interval !== undefined) { const s = Number(b.interval); if (!(s >= 0)) throw new Error('interval is seconds >= 0'); o.intv = Math.round(s * 100); o._next = undefined; }
+  if (b.bufferSize !== undefined) { const n = Number(b.bufferSize); if (!Number.isInteger(n) || n < 1 || n > 5000) throw new Error('bufferSize must be 1..5000'); o.size = n; while (o.buf.length > n) o.buf.shift(); }
+  if (b.stopWhenFull !== undefined) o.stopFull = !!b.stopWhenFull;
+  if (b.start !== undefined) o.start = ts(b.start);
+  if (b.stop !== undefined) o.stop = ts(b.stop);
+  if (b.notificationThreshold !== undefined) { const n = Number(b.notificationThreshold); if (!Number.isInteger(n) || n < 0 || n > 65535) throw new Error('notificationThreshold must be 0..65535 (0 = off)'); o.thr = n; }
+  if (b.notificationClass !== undefined) { const n = Number(b.notificationClass); if (!Number.isInteger(n) || n < 0 || n > 4194303) throw new Error('notificationClass must be a whole number'); o.ncls = n; }
+  if (b.eventEnable !== undefined) { if (!Array.isArray(b.eventEnable) || b.eventEnable.length !== 3) throw new Error('eventEnable needs 3 booleans [toOffnormal,toFault,toNormal]'); o.evEn = b.eventEnable.map(Boolean); }
+  if (b.notificationEnabled !== undefined) o.evEn = b.notificationEnabled ? [true, true, true] : [false, false, false];
+  if (b.notifyType !== undefined) { if (b.notifyType !== 'alarm' && b.notifyType !== 'event') throw new Error('notifyType must be alarm|event'); o.notify = b.notifyType === 'event' ? 1 : 0; }
+  if (b.enable !== undefined) tlSetEnable(o, b.enable);
+  if (b.clear) tlClear(o);
+}
+const objOf = (d, t, i) => { const o = d._idx[t + ':' + (i === undefined ? 1 : Number(i))]; if (!o) throw new Error('no ' + t + ' object ' + (i === undefined ? 1 : i) + ' in device ' + d.inst); return o; };
+function api(msg) {
+  const cmd = msg.req.params.cmd, m = msg.req.method, b = msg.payload && typeof msg.payload === 'object' ? msg.payload : {};
+  const q = msg.req.query || {};
+  const dev = i => { const d = S.devices.find(x => x.inst === Number(i)); if (!d) throw new Error('unknown device ' + i); return d; };
+  let res;
+  try {
+    if (m === 'GET') {
+      if (cmd === 'state') res = { stats: S.stats, subs: S.subs.length, fd: { enabled: S.fd.enabled, count: S.fdt.length, max: S.fd.max }, iAmMode: S.iAmMode, port: PORT, network: S.cfg.network, localWhoIs: S.cfg.localWhoIs, devices: S.devices.map(d => ({ inst: d.inst, name: d.name, mac: d.mac, objects: d.objs.length })) };
+      else if (cmd === 'fdt') res = S.fdt.map(e => ({ address: e.ip + ':' + e.port, ttl: e.ttl, remaining: Math.max(0, Math.round((e.expires - Date.now()) / 1000)) }));
+      else if (cmd === 'alarm') { const o = dev(q.device)._idx[q.object]; if (!o || !o.ev) throw new Error('no intrinsic reporting object ' + q.object); res = alarmJson(o); }
+      else if (cmd === 'nc') res = dev(q.device).objs.filter(o => o.t === 'NC').map(o => ({ instance: o.i, class: o.nc, name: o.name, description: o.desc, priority: o.prio, ackRequired: o.ack, recipients: o.rcpt.map(destJson) }));
+      else if (cmd === 'bindings') res = Object.keys(S.bind).map(k => ({ device: Number(k), address: S.bind[k].ip + ':' + S.bind[k].port, network: S.bind[k].snet }));
+      else if (cmd === 'trend') res = tlJson(objOf(dev(q.device), 'TL', q.instance), q.count);
+      else if (cmd === 'schedule') res = schJson(objOf(dev(q.device), 'SCH', q.instance));
+      else if (cmd === 'xo') { const o = dev(q.device)._idx[q.object]; if (!o || !XO[o.t]) throw new Error('no such object of the additional types: ' + q.object); res = xoJson(o); }
+      else if (cmd === 'objects') res = dev(q.device).objs.map(summary);
+      else if (cmd === 'log') res = S.log.slice(-200).reverse();
+      else if (cmd === 'config') res = { devices: S.devices };
+      else throw new Error('unknown GET ' + cmd);
+    } else {
+      if (cmd === 'device') { const d = buildDevice(b); res = { ok: true, network: S.cfg.network, mac: d.mac }; }
+      else if (cmd === 'device-delete') { const d = dev(b.deviceInstance); S.devices = S.devices.filter(x => x !== d); S.subs = S.subs.filter(s => s.dev !== d.inst); S.dirty = true; res = { ok: true }; }
+      else if (cmd === 'device-clone') { const d = dev(b.deviceInstance); const cp = JSON.parse(JSON.stringify(d, (k, v) => k[0] === '_' ? undefined : v)); cp.inst = b.newInstance; cp.name = b.name || d.name + ' (copy)'; cp.mac = undefined; buildDevice(cp); res = { ok: true }; }
+      else if (cmd === 'config') { S.devices = []; S.subs = []; (b.devices || []).forEach(buildDevice); res = { ok: true, devices: S.devices.length }; }
+      else if (cmd === 'fd-config') { if (b.enabled !== undefined) { S.fd.enabled = !!b.enabled; if (!S.fd.enabled) S.fdt = []; } if (b.max) S.fd.max = Number(b.max); res = { ok: true, fd: S.fd }; }
+      else if (cmd === 'network') {
+        if (b.network !== undefined) { const n = Number(b.network); if (!Number.isInteger(n) || n < 1 || n > 65534) throw new Error('network must be 1..65534'); S.cfg.network = n; S.subs = []; S.pending = []; }
+        if (b.localWhoIs !== undefined) S.cfg.localWhoIs = !!b.localWhoIs;
+        S.dirty = true; res = { ok: true, cfg: S.cfg };
+      }
+      else if (cmd === 'mode') { if (!['unicast', 'broadcast'].includes(b.iAmMode)) throw new Error('iAmMode must be unicast|broadcast'); S.iAmMode = b.iAmMode; S.dirty = true; res = { ok: true }; }
+      else if (cmd === 'object-add') {
+        const d = dev(b.deviceInstance); const t = TYPEKEY[b.type] || b.type; if (!ORDER.includes(t)) throw new Error('bad type');
+        if (d._idx[t + ':' + b.instance]) throw new Error('object exists');
+        const o = mkObj(t, b.instance, false); Object.assign(o, b.props || {}); if (b.name) o.name = b.name; if (b.sim) o.sim = b.sim; if (b.value !== undefined) o.value = b.value;
+        d.objs.push(o); devIdx(d); d.dbRev = (d.dbRev || 1) + 1; S.dirty = true; res = { ok: true };
+      }
+      else if (cmd === 'object-delete') { const d = dev(b.deviceInstance); d.objs = d.objs.filter(o => key(o) !== b.object); S.subs = S.subs.filter(s => !(s.dev === d.inst && s.obj === b.object)); devIdx(d); d.dbRev = (d.dbRev || 1) + 1; S.dirty = true; res = { ok: true }; }
+      else if (cmd === 'alarm-config') {
+        const d = dev(b.deviceInstance), o = d._idx[b.object]; if (!o) throw new Error('unknown object ' + b.object);
+        applyAlarm(o, b); S.dirty = true; evalAlarm(d, o, Date.now()); res = { ok: true, alarm: alarmJson(o) };
+      }
+      else if (cmd === 'nc-config') {
+        const d = dev(b.deviceInstance), o = d._idx['NC:' + b.instance]; if (!o) throw new Error('unknown notification class ' + b.instance);
+        applyNC(o, b); if (b.name) o.name = String(b.name); S.dirty = true; res = { ok: true, class: o.nc, recipients: o.rcpt.map(destJson), priority: o.prio, ackRequired: o.ack };
+      }
+      else if (cmd === 'trend-config') { const d = dev(b.deviceInstance), o = objOf(d, 'TL', b.instance); applyTL(d, o, b); S.dirty = true; res = { ok: true, trend: tlJson(o, 0) }; }
+      else if (cmd === 'schedule-config') { const d = dev(b.deviceInstance), o = objOf(d, 'SCH', b.instance); applySch(o, b); S.dirty = true; schTick(d, o, Date.now()); res = { ok: true, schedule: schJson(o) }; }
+      else if (cmd === 'xo-config') { const d = dev(b.deviceInstance), o = d._idx[b.object]; if (!o || !XO[o.t]) throw new Error('no such object of the additional types: ' + b.object); xoApply(d, o, b.set || {}); S.dirty = true; afterChange(d, o); res = Object.assign({ ok: true }, xoJson(o)); }
+      else if (cmd === 'restart') { restartSim('restart requested'); res = { ok: true, devices: S.devices.length }; }
+      else if (cmd === 'clear-devices') { S.devices = []; S.subs = []; S.pending = []; S.alarmQ = []; S.dirty = true; if (b.restart !== false) restartSim('devices cleared'); res = { ok: true, devices: 0 }; }
+      else if (cmd === 'ede-import') res = Object.assign({ ok: true }, edeImport(b));
+      else if (cmd === 'override') {
+        const d = dev(b.deviceInstance), o = d._idx[b.object]; if (!o) throw new Error('unknown object ' + b.object); if (o.t === 'NC') throw new Error('use nc-config for notification classes'); if (o.t === 'TL') throw new Error('use trend-config for trend logs'); if (o.t === 'SCH') throw new Error('use schedule-config for schedules');
+        if (b.value !== undefined) { if (o.pa) o.pa[7] = Number(b.value); else { o.value = isAn(o.t) ? Number(b.value) : Math.round(Number(b.value)); if (o.sim && o.sim.mode !== 'follow') o.sim = { mode: 'static' }; } }
+        if (b.release && o.pa) o.pa[7] = null;
+        ['oos', 'fault', 'alarm'].forEach(f => { if (b[f] !== undefined) o[f] = !!b[f]; });
+        if (b.covInc !== undefined) o.covInc = Number(b.covInc);
+        if (b.sim) o.sim = b.sim;
+        S.dirty = true; afterChange(d, o); res = { ok: true, value: pvOf(o), eventState: STATE_NAME[evState(o)] };
+      }
+      else throw new Error('unknown POST ' + cmd);
+    }
+    msg.payload = res; msg.statusCode = 200;
+  } catch (e) { msg.payload = { error: e.message }; msg.statusCode = 400; }
+  msg.headers = { 'content-type': 'application/json' };
+  out[1].push(msg);
+}
+
+// ------------------------------------------------------------- dispatch
+try {
+  if (msg.req && msg.res) api(msg);
+  else if (msg.topic === 'tick') tick();
+  else if (msg.topic === 'load' || msg.topic === 'load-default') load(msg);
+  else if (Buffer.isBuffer(msg.payload) && msg.ip) rx(msg);
+} catch (e) { S.stats.errors++; node.warn(e.stack || e.message); }
+node.status({ fill: 'green', shape: 'dot', text: 'dev:' + S.devices.length + ' rx:' + S.stats.rx + ' tx:' + S.stats.tx + ' cov:' + S.subs.length });
+return out;

@@ -1,0 +1,404 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "BACnet/IP virtual-router simulator configuration (POST /bacnet-sim/api/config, plus POST /api/network)",
+  "type": "object",
+  "properties": {
+    "devices": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/device"
+      }
+    },
+    "network": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65534,
+      "description": "Virtual BACnet network number (set at runtime with POST /bacnet-sim/api/network {network:N}; default is the build-flow.js argument, 1000)"
+    }
+  },
+  "definitions": {
+    "device": {
+      "type": "object",
+      "required": [
+        "deviceInstance"
+      ],
+      "properties": {
+        "deviceInstance": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4194302
+        },
+        "deviceName": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "vendorId": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535,
+          "default": 999
+        },
+        "vendorName": {
+          "type": "string"
+        },
+        "modelName": {
+          "type": "string"
+        },
+        "firmwareRevision": {
+          "type": "string"
+        },
+        "applicationSoftwareVersion": {
+          "type": "string"
+        },
+        "simulate": {
+          "type": "boolean",
+          "default": true,
+          "description": "Apply default simulation modes and equipment presets (AHU/fan/valve) to generated objects"
+        },
+        "objects": {
+          "type": "object",
+          "description": "Counts of auto-generated objects",
+          "properties": {
+            "analogInputs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "analogOutputs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "analogValues": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "binaryInputs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "binaryOutputs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "binaryValues": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "multiStateInputs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "multiStateOutputs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "multiStateValues": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "objectList": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/object"
+          },
+          "description": "Explicit objects; replace generated ones with the same type:instance"
+        },
+        "mac": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 254,
+          "description": "1-byte virtual MAC (DADR/SADR) of the device on the virtual network; auto-assigned if omitted or duplicated"
+        }
+      }
+    },
+    "object": {
+      "type": "object",
+      "required": [
+        "type",
+        "instance"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "analogInput",
+            "analogOutput",
+            "analogValue",
+            "binaryInput",
+            "binaryOutput",
+            "binaryValue",
+            "multiStateInput",
+            "multiStateOutput",
+            "multiStateValue",
+            "notificationClass"
+          ]
+        },
+        "instance": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4194302
+        },
+        "name": {
+          "type": "string"
+        },
+        "desc": {
+          "type": "string"
+        },
+        "units": {
+          "type": "integer",
+          "description": "BACnetEngineeringUnits enum (62 degC, 98 percent, 29 %RH, 95 no-units ...)"
+        },
+        "value": {
+          "type": "number"
+        },
+        "covInc": {
+          "type": "number",
+          "minimum": 0,
+          "description": "COV deadband (analog)"
+        },
+        "states": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "stateText": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rd": {
+          "type": "number",
+          "description": "Relinquish_Default (commandable objects)"
+        },
+        "sim": {
+          "$ref": "#/definitions/sim"
+        },
+        "alarm": {
+          "$ref": "#/definitions/alarm"
+        },
+        "recipients": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/destination"
+          },
+          "description": "notificationClass only: recipient list"
+        },
+        "priority": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "notificationClass only: priorities for to-offnormal, to-fault, to-normal"
+        },
+        "ackRequired": {
+          "type": "array",
+          "items": {
+            "type": "boolean"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "notificationClass only: acknowledgement required for [to-offnormal,to-fault,to-normal]"
+        }
+      }
+    },
+    "sim": {
+      "type": "object",
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "static",
+            "ramp",
+            "random",
+            "sine",
+            "toggle",
+            "follow"
+          ]
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "rate": {
+          "type": "number",
+          "description": "ramp units/second"
+        },
+        "step": {
+          "type": "number",
+          "description": "random: max change per second tick"
+        },
+        "period": {
+          "type": "number",
+          "description": "seconds (sine period; toggle/random-binary/multistate interval)"
+        },
+        "phase": {
+          "type": "number"
+        },
+        "noise": {
+          "type": "number"
+        },
+        "source": {
+          "type": "string",
+          "description": "follow: object key in same device, e.g. BO:1"
+        },
+        "lag": {
+          "type": "number",
+          "description": "follow (analog): first-order lag, seconds"
+        },
+        "delay": {
+          "type": "number",
+          "description": "follow (binary/multistate): seconds"
+        },
+        "gain": {
+          "type": "number"
+        },
+        "offset": {
+          "type": "number"
+        },
+        "invert": {
+          "type": "boolean"
+        }
+      }
+    },
+    "alarm": {
+      "type": "object",
+      "description": "Intrinsic reporting parameters of an Analog Input or Binary Input. Everything is DISABLED by default (eventEnable all false). Also accepted by POST /api/alarm-config together with deviceInstance and object.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "shortcut: sets eventEnable to [true,true,true] / [false,false,false]"
+        },
+        "eventEnable": {
+          "type": "array",
+          "items": {
+            "type": "boolean"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "[to-offnormal,to-fault,to-normal]"
+        },
+        "highLimit": {
+          "type": "number",
+          "default": 100,
+          "description": "AI"
+        },
+        "lowLimit": {
+          "type": "number",
+          "default": 0,
+          "description": "AI"
+        },
+        "deadband": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1,
+          "description": "AI"
+        },
+        "limitEnable": {
+          "type": "array",
+          "items": {
+            "type": "boolean"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "default": [
+            true,
+            true
+          ],
+          "description": "AI: [low-limit-enable, high-limit-enable]"
+        },
+        "alarmValue": {
+          "type": "integer",
+          "enum": [
+            0,
+            1
+          ],
+          "default": 1,
+          "description": "BI: the present value that is the alarm condition"
+        },
+        "timeDelay": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "seconds the condition must persist"
+        },
+        "notificationClass": {
+          "type": "integer",
+          "default": 1,
+          "description": "number of a Notification Class object in the same device (1 and 2 exist by default)"
+        },
+        "notifyType": {
+          "enum": [
+            "alarm",
+            "event"
+          ],
+          "default": "alarm"
+        }
+      }
+    },
+    "destination": {
+      "type": "object",
+      "description": "BACnetDestination. Exactly one of device / address.",
+      "properties": {
+        "device": {
+          "type": "integer",
+          "description": "recipient device instance; resolved by Who-Is/I-Am"
+        },
+        "address": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+\\.\\d+:\\d+$",
+          "description": "recipient IP:port (local network)"
+        },
+        "process": {
+          "type": "integer",
+          "default": 1
+        },
+        "confirmed": {
+          "type": "boolean",
+          "default": true,
+          "description": "issue-confirmed-notifications"
+        },
+        "transitions": {
+          "type": "array",
+          "items": {
+            "type": "boolean"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "default": [
+            true,
+            true,
+            true
+          ]
+        },
+        "days": {
+          "type": "array",
+          "items": {
+            "type": "boolean"
+          },
+          "minItems": 7,
+          "maxItems": 7,
+          "description": "valid days, Monday first"
+        },
+        "from": {
+          "type": "string",
+          "default": "00:00:00"
+        },
+        "to": {
+          "type": "string",
+          "default": "23:59:59"
+        }
+      }
+    }
+  }
+}

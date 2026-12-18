@@ -1,0 +1,35 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+  release: { types: [published] }
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm test
+      - name: Generated files are up to date
+        run: |
+          node node-red/build-flow.js
+          node tools/make-cli.js
+          git diff --exit-code node-red/bacnet-sim-flow.json tools/ede-to-state.js
+  windows-exe:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Build bacnet-sim.exe
+        run: node build.js
+      - uses: actions/upload-artifact@v4
+        with: { name: bacnet-sim-windows, path: dist/bacnet-sim.exe }
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/bacnet-sim.exe --clobber

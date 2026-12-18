@@ -1,0 +1,7 @@
+#State Text Reference,,,,,,,
+#Reference Number;Text 1 or Inactive-Text ;Text 2 or Active-Text ;Text 3;Text 4;Text 5;...;Text n
+100,Stopped,Running
+101,Normal,Fault
+102,Inactive,Active
+103,Stop,Run
+200,Off,Low,High
