@@ -70,7 +70,7 @@ const REQ = {
 };
 function propIds(o, which) {
   if (XO[o.t]) { const x = XREQ[o.t], opt = x[1].filter(p => !(p === 185 && !o.pre)); return which === 105 ? x[0] : which === 80 ? opt : x[0].concat(opt); }
-  const req = REQ[o.t].slice(); let opt = o.t === 'DEV' ? [28, 56, 57, 119, 24] : o.t === 'NC' ? [28] : o.t === 'TL' ? [28, 142, 143, 132, 134] : o.t === 'SCH' ? [28, 123] : [28, 103];
+  const req = REQ[o.t].slice(); let opt = o.t === 'DEV' ? [28, 56, 57, 119, 24] : o.t === 'NC' ? [28] : o.t === 'TL' ? [28, 142, 143, 132, 134] : o.t === 'SCH' ? [28, 123, 38] : [28, 103];
   if (isAn(o.t)) opt.push(22); if (o.t === 'AI') opt.push(106);
   if (o.t === 'BI' || o.t === 'BO' || o.t === 'BV') opt.push(4, 46);
   if (isMs(o.t)) opt.push(110);
@@ -225,6 +225,7 @@ function doWP(dev, c, a) {
   let t = r.tag(); if (!(t.ctx && t.open && t.num === 3)) throw new B.Err('reject', 4);
   const vals = []; let dests = null, sp = null;
   if (pid === 123) sp = parseWeekly(r);
+  else if (pid === 38 && idx !== 0) sp = parseExceptions(r);
   else if (pid === 54) sp = parseRefs(r);
   else if (pid === 23) sp = parseCal(r);
   else if (pid === 102) { dests = []; for (; ;) { const p = r.peekTag(); if (!p) throw new B.Err('reject', 4); if (p.ctx && p.close && p.num === 3) { r.tag(); break; } dests.push(readDest(r)); } }
@@ -696,7 +697,7 @@ function normTV(v) {                                      // decoded application
 function mkSCH(i) {
   const wk = [[], [], [], [], [], [], []];
   for (let d = 0; d < 5; d++) wk[d] = [{ tm: [7, 0, 0, 0], v: { t: 'enumerated', v: 1 } }, { tm: [18, 0, 0, 0], v: { t: 'enumerated', v: 0 } }];
-  return { t: 'SCH', i, name: 'Schedule_' + i, desc: 'Weekly schedule', oos: false, dflt: { t: 'enumerated', v: 0 }, wp: 15, eff: null, refs: [], wk, value: 0 };
+  return { t: 'SCH', i, name: 'Schedule_' + i, desc: 'Weekly schedule', oos: false, dflt: { t: 'enumerated', v: 0 }, wp: 15, eff: null, refs: [], wk, ex: [], value: 0 };
 }
 const encDay = day => Buffer.concat([E.open(0), ...day.flatMap(e => [E.timeRaw(e.tm), encTV(e.v)]), E.close(0)]);
 function schProp(dev, o, pid) {
@@ -705,17 +706,37 @@ function schProp(dev, o, pid) {
     case 85: return { b: encTV(o._pv || o.dflt) };
     case 32: return { b: Buffer.concat(o.eff ? [E.dateRaw(o.eff.from), E.dateRaw(o.eff.to)] : [E.dateRaw(WILD4), E.dateRaw(WILD4)]) };
     case 123: return { a: o.wk.map(encDay) };
+    case 38: return { a: (o.ex || []).map(encSE) };
     case 174: return { b: encTV(o.dflt) }; case 54: return { b: Buffer.concat(o.refs.map(encRef)) }; case 88: return { b: E.uint(o.wp) };
     case 111: return { b: E.bits([false, false, false, !!o.oos]) }; case 103: return { b: E.enum(0) }; case 81: return { b: E.bool(!!o.oos) };
   }
   throw new B.Err('error', 2, 32);
 }
 const dnum = (a, hi) => { const y = a[0] === 255 ? (hi ? 9999 : 0) : a[0] + 1900, m = a[1] > 12 ? (hi ? 12 : 1) : a[1], d = a[2] > 31 ? (hi ? 31 : 1) : a[2]; return y * 10000 + m * 100 + d; };
-function schPV(o, now) {
-  if (o.eff) { const n = now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate(); if (n < dnum(o.eff.from, false) || n > dnum(o.eff.to, true)) return o.dflt; }
-  const secs = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds(); let pv = null, best = -1;
-  for (const e of o.wk[(now.getDay() + 6) % 7] || []) { if (e.tm[0] === 255) continue; const ts = e.tm[0] * 3600 + (e.tm[1] === 255 ? 0 : e.tm[1]) * 60 + (e.tm[2] === 255 ? 0 : e.tm[2]); if (ts <= secs && ts >= best) { best = ts; pv = e.v; } }
-  return pv && pv.t !== 'null' ? pv : o.dflt;
+const tmSecs = tm => tm[0] * 3600 + (tm[1] === 255 ? 0 : tm[1]) * 60 + (tm[2] === 255 ? 0 : tm[2]);
+function lastTV(list, secs) {                              // the time/value entry in force at secs (latest time at or before it), or null
+  let pv = null, best = -1;
+  for (const e of list || []) { if (e.tm[0] === 255) continue; const ts = tmSecs(e.tm); if (ts <= secs && ts >= best) { best = ts; pv = e.v; } }
+  return pv;
+}
+function exMatch(dev, e, now) {                            // does this BACnetSpecialEvent's period include today?
+  if (e.cal !== undefined) { const c = dev && dev._idx['CAL:' + e.cal]; return !!c && (c.entries || []).some(x => calMatch(x, now)); }
+  return calMatch(e.per, now);
+}
+// Present value per 135 clause 12.24.4: the highest-priority (lowest number) exception that applies today and has a non-NULL value
+// in force wins (equal priority: the earlier array element); a NULL relinquishes to lower priorities, then the weekly schedule, then the default.
+function schEval(dev, o, now) {
+  if (o.eff) { const n = now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate(); if (n < dnum(o.eff.from, false) || n > dnum(o.eff.to, true)) return { pv: o.dflt, src: 'default (outside the effective period)' }; }
+  const secs = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
+  let win = null;
+  (o.ex || []).forEach((e, i) => {
+    if (!exMatch(dev, e, now)) return;
+    const v = lastTV(e.tv, secs); if (!v || v.t === 'null') return;
+    if (!win || e.prio < win.prio) win = { prio: e.prio, v, i };
+  });
+  if (win) return { pv: win.v, src: 'exception ' + (win.i + 1) + ' (priority ' + win.prio + ')' };
+  const pv = lastTV(o.wk[(now.getDay() + 6) % 7], secs);
+  return pv && pv.t !== 'null' ? { pv, src: 'weekly schedule' } : { pv: o.dflt, src: 'default' };
 }
 function schApply(dev, o, pv) {                           // write the present value to every referenced property of this device at Priority_For_Writing
   for (const ref of o.refs) {
@@ -731,7 +752,7 @@ function schApply(dev, o, pv) {                           // write the present v
 }
 function schTick(dev, o, nowMs) {
   if (o.oos) return;
-  const pv = schPV(o, new Date(nowMs)), sig = JSON.stringify(pv);
+  const r = schEval(dev, o, new Date(nowMs)), pv = r.pv, sig = JSON.stringify(pv); o._src = r.src;
   if (sig !== o._sig || o._force) { o._sig = sig; o._force = false; o._pv = pv; o.value = pv.t === 'null' ? 0 : Number(pv.v); schApply(dev, o, pv); }
 }
 function parseRefs(r) {                                   // list of BACnetDeviceObjectPropertyReference up to the closing [3]
@@ -759,6 +780,37 @@ function parseWeekly(r) {                                 // list of BACnetDaily
       day.push({ tm: [...tm.v], v: normTV(v) });
     }
     days.push(day);
+  }
+}
+// BACnetSpecialEvent ::= SEQUENCE { period CHOICE { calendarEntry [0] BACnetCalendarEntry, calendarReference [1] ObjectId },
+//   listOfTimeValues [2] SEQUENCE OF BACnetTimeValue, eventPriority [3] Unsigned (1..16) }
+// stored as { per: calendar entry } or { cal: calendar instance }, plus tv: [{tm, v}] and prio
+function encSE(e) {
+  const per = e.cal !== undefined ? E.objId(6, e.cal, 1) : Buffer.concat([E.open(0), encCal(e.per), E.close(0)]);
+  return Buffer.concat([per, E.open(2), ...e.tv.flatMap(x => [E.timeRaw(x.tm), encTV(x.v)]), E.close(2), E.uint(e.prio, 3)]);
+}
+function parseExceptions(r) {                             // list of BACnetSpecialEvent up to the closing [3]
+  const out = [];
+  for (; ;) {
+    const p = r.peekTag(); if (!p) throw new B.Err('reject', 4);
+    if (p.ctx && p.close && p.num === 3) { r.tag(); return out; }
+    const e = {}, t = r.tag();
+    if (t.ctx && t.open && t.num === 0) {
+      e.per = calEntry(r, r.tag());
+      const cl = r.tag(); if (!(cl.ctx && cl.close && cl.num === 0)) throw new B.Err('reject', 4);
+    } else if (t.ctx && !t.open && !t.close && t.num === 1) {
+      const x = r.objid(t); if (x.type !== 6) throw new B.Err('error', 2, 37); e.cal = x.inst;
+    } else throw new B.Err('reject', 4);
+    const op = r.tag(); if (!(op.ctx && op.open && op.num === 2)) throw new B.Err('reject', 4);
+    e.tv = [];
+    for (; ;) {
+      const q = r.peekTag(); if (!q) throw new B.Err('reject', 4);
+      if (q.ctx && q.close && q.num === 2) { r.tag(); break; }
+      const tm = r.app(), v = r.app(); if (tm.t !== 'time') throw new B.Err('error', 2, 9);
+      e.tv.push({ tm: [...tm.v], v: normTV(v) });
+    }
+    e.prio = ctxUint(3, r); if (e.prio < 1 || e.prio > 16) throw new B.Err('error', 2, 37);
+    e.tv = sortDay(e.tv); out.push(e);
   }
 }
 const sortDay = day => day.slice().sort((x, y) => (x.tm[0] * 3600 + x.tm[1] * 60 + x.tm[2]) - (y.tm[0] * 3600 + y.tm[1] * 60 + y.tm[2]));
@@ -798,6 +850,13 @@ function tlSchWrite(dev, o, pid, idx, vals, sp) {         // WriteProperty on TL
       o._force = true; return;
     }
     case 54: o.refs = sp; o._force = true; return;
+    case 38: {
+      const ex = o.ex || (o.ex = []);
+      if (idx === undefined) o.ex = sp;
+      else if (idx === 0) { const n = need('unsigned'); if (n > 255) throw bad(37); while (ex.length > n) ex.pop(); while (ex.length < n) ex.push({ per: { k: 'date', d: [255, 255, 255, 255] }, tv: [], prio: 16 }); }
+      else { if (idx > ex.length) throw bad(42); if (sp.length !== 1) throw bad(37); ex[idx - 1] = sp[0]; }
+      o._force = true; return;
+    }
   }
   throw bad(40);
 }
@@ -935,19 +994,22 @@ function encCal(e) {
   if (e.k === 'range') return Buffer.concat([E.open(1), E.dateRaw(e.from), E.dateRaw(e.to), E.close(1)]);
   return E.octets(Buffer.from([e.m, e.w, e.d]), 2);
 }
+function calEntry(r, t) {                                    // one BACnetCalendarEntry whose tag t has been read
+  if (t.ctx && !t.open && t.num === 0 && t.len === 4) return { k: 'date', d: [...r.raw(4)] };
+  if (t.ctx && t.open && t.num === 1) {
+    const a = r.app(), b = r.app(), cl = r.tag();
+    if (a.t !== 'date' || b.t !== 'date' || !(cl.close && cl.num === 1)) throw new B.Err('error', 2, 9);
+    return { k: 'range', from: [...a.v], to: [...b.v] };
+  }
+  if (t.ctx && !t.open && t.num === 2 && t.len === 3) { const x = r.raw(3); return { k: 'wnd', m: x[0], w: x[1], d: x[2] }; }
+  throw new B.Err('error', 2, 9);
+}
 function parseCal(r) {                                       // list of BACnetCalendarEntry up to the closing [3]
   const out = [];
   for (; ;) {
     const p = r.peekTag(); if (!p) throw new B.Err('reject', 4);
     if (p.ctx && p.close && p.num === 3) { r.tag(); return out; }
-    const t = r.tag();
-    if (t.ctx && !t.open && t.num === 0 && t.len === 4) out.push({ k: 'date', d: [...r.raw(4)] });
-    else if (t.ctx && t.open && t.num === 1) {
-      const a = r.app(), b = r.app(), cl = r.tag();
-      if (a.t !== 'date' || b.t !== 'date' || !(cl.close && cl.num === 1)) throw new B.Err('error', 2, 9);
-      out.push({ k: 'range', from: [...a.v], to: [...b.v] });
-    } else if (t.ctx && !t.open && t.num === 2 && t.len === 3) { const x = r.raw(3); out.push({ k: 'wnd', m: x[0], w: x[1], d: x[2] }); }
-    else throw new B.Err('error', 2, 9);
+    out.push(calEntry(r, r.tag()));
   }
 }
 const pad2 = n => String(n).padStart(2, '0');
@@ -1424,7 +1486,10 @@ function schJson(o) {
   return { object: key(o), name: o.name, outOfService: !!o.oos, presentValue: tvJson(o._pv || o.dflt), default: tvJson(o.dflt), priority: o.wp,
     effective: o.eff ? { from: dateStr(o.eff.from), to: dateStr(o.eff.to) } : null,
     targets: o.refs.map(r => ({ object: (OTN[r.type] || r.type) + ':' + r.inst, device: r.dev })),
-    weekly: o.wk.map(d => d.map(e => ({ time: tmStr(e.tm), type: e.v.t, value: e.v.t === 'null' ? null : e.v.v }))) };
+    weekly: o.wk.map(d => d.map(e => ({ time: tmStr(e.tm), type: e.v.t, value: e.v.t === 'null' ? null : e.v.v }))),
+    exceptions: (o.ex || []).map(e => Object.assign(e.cal !== undefined ? { calendar: 'CAL:' + e.cal } : calJson({ entries: [e.per] })[0],
+      { priority: e.prio, times: e.tv.map(x => ({ time: tmStr(x.tm), type: x.v.t, value: x.v.t === 'null' ? null : x.v.v })) })),
+    source: o.oos ? 'out of service' : o._src || null };
 }
 function applySch(o, b) {
   const num = x => { const n = Number(x); if (!isFinite(n)) throw new Error('value must be a number'); return n; };
@@ -1451,6 +1516,23 @@ function applySch(o, b) {
         const tm = hms(e.time); if (tm[0] > 23 || tm[1] > 59 || tm[2] > 59 || tm.some(x => x < 0)) throw new Error('bad time ' + e.time);
         return { tm, v: mkv(e.value, e.type || vt) };
       }));
+    });
+  }
+  if (b.exceptions !== undefined) {
+    if (!Array.isArray(b.exceptions)) throw new Error('exceptions must be an array');
+    const tv = (list, n) => { if (!Array.isArray(list)) throw new Error('exception ' + n + ' needs times: [{time, value}]'); return sortDay(list.map(e => {
+      if (e.time === undefined) throw new Error('each exception time needs a time such as "07:00"');
+      const tm = hms(e.time); if (tm[0] > 23 || tm[1] > 59 || tm[2] > 59 || tm.some(x => x < 0)) throw new Error('bad time ' + e.time);
+      return { tm, v: mkv(e.value, e.type || vt) }; })); };
+    o.ex = b.exceptions.map((x, k) => {
+      const n = k + 1, e = { prio: x.priority === undefined ? 16 : Number(x.priority), tv: tv(x.times, n) };
+      if (!Number.isInteger(e.prio) || e.prio < 1 || e.prio > 16) throw new Error('exception ' + n + ': priority must be 1..16');
+      if (x.calendar !== undefined) {
+        const m = String(x.calendar).match(/^(?:CAL:)?(\d+)$/); if (!m) throw new Error('exception ' + n + ': calendar must be like "CAL:1"'); e.cal = Number(m[1]);
+      } else if (['date', 'from', 'to', 'month', 'week', 'weekday'].some(f => x[f] !== undefined)) {
+        try { e.per = calParse([x])[0]; } catch (err) { throw new Error('exception ' + n + ': ' + err.message); }
+      } else throw new Error('exception ' + n + ' needs a date, a from/to range, a month/week/weekday, or a calendar');
+      return e;
     });
   }
   if (b.effective !== undefined) {

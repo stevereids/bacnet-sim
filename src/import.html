@@ -4,7 +4,7 @@ input,select,button{font:inherit;padding:2px 6px}h3{margin:18px 0 4px}.row{displ
 .warn{color:#b60}.err{color:#c00;font-weight:600}.ok{color:#080;font-weight:600}.hint{opacity:.75;font-size:13px}#drop{border:2px dashed #8888;border-radius:8px;padding:18px;text-align:center}#drop.over{background:#8882}
 button.danger{color:#c00}</style></head><body>
 <h2>EDE import</h2>
-<div class="row"><a href="../bacnet-sim">&larr; Back to the simulator</a></div>
+<div class="row"><a href="./" id="back">&larr; Back to the simulator</a></div>
 <p class="hint">Upload the EDE files exported by your BACnet tool: the main <code>name.csv</code> and, if they exist, <code>nameStateTexts.csv</code> and <code>nameUnitTexts.csv</code> (or <code>name-State-Texts.csv</code>, <code>name-Unit-Texts.csv</code> and <code>name-Object-Types.csv</code> from Siemens Desigo). A single-file EDE with the texts inside it works too.
 The files are converted in this page's simulator; nothing is sent anywhere else.</p>
 
@@ -38,9 +38,9 @@ The files are converted in this page's simulator; nothing is sent anywhere else.
 </div>
 
 <script>
-var base=location.pathname.replace(/\/import\/?$/,'')+'/api/',picked=[];
+var home=location.pathname.replace(/\/import\/?$/,''),base=home+'/api/',picked=[];document.getElementById('back').href=home+'/';
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
-function api(c,body){return fetch(base+c,body===undefined?{}:{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||r.status);return j})})}
+function api(c,body){return fetch(base+c,body===undefined?{}:{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}).then(function(r){return r.json().catch(function(){throw new Error('HTTP '+r.status+' '+r.statusText+(r.status===413?' - the files are larger than a proxy allows (raise its upload limit, e.g. client_max_body_size in nginx)':'')+' (not a reply from the simulator API)')}).then(function(j){if(!r.ok)throw new Error(j.error||r.status);return j})})}
 function decode(buf){var u=new Uint8Array(buf);try{return new TextDecoder('utf-8',{fatal:true}).decode(u)}catch(e){return new TextDecoder('windows-1252').decode(u)}}
 function take(list){var jobs=Array.prototype.map.call(list,function(f){return f.arrayBuffer().then(function(b){return{name:f.name,text:decode(b).replace(/^\uFEFF/,'')}})});
  Promise.all(jobs).then(function(r){picked=r;document.getElementById('flist').innerHTML=r.length?'Selected: '+r.map(function(f){return esc(f.name)+' ('+f.text.length+' chars)'}).join(', '):'';

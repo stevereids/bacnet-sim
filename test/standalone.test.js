@@ -114,6 +114,31 @@ const rp = (inv, oid, pid) => B.apdu.confirmedReq(inv, 12, Buffer.concat([E.objI
     r = await web('POST', '/bacnet-sim/api/ede-import', { files: ff, mode: 'add' }); assert.strictEqual(r.json.devices.length, 3); r = await web('POST', '/bacnet-sim/api/restart', {}); assert.strictEqual(r.json.devices, 3);
     await stop(srv); ok('import page served; EDE import (replace/add), clear and restart work over HTTP; an empty device list persists');
 
+    // --- behind a reverse proxy: /bms/site1/... -> /bacnet-sim/..., the proxy passes the public Host header on (like ProxyPreserveHost / $host)
+    const PX = HTTP + 1, proxy = http.createServer((q, s) => {
+      const m = q.url.match(/^\/bms\/site1(\/.*)?$/); if (!m) { s.writeHead(404); return s.end('proxy: no route'); }
+      const up = http.request({ host: '127.0.0.1', port: HTTP, method: q.method, path: '/bacnet-sim' + (m[1] || ''), headers: Object.assign({}, q.headers, { 'x-forwarded-proto': 'https' }) },
+        u => { s.writeHead(u.statusCode, u.headers); u.pipe(s); });
+      up.on('error', e => { s.writeHead(502); s.end(e.message); }); q.pipe(up);
+    });
+    await new Promise(res => proxy.listen(PX, '127.0.0.1', res));
+    const pw = (method, p, body, host) => new Promise((res, rej) => {
+      const data = body === undefined ? null : JSON.stringify(body);
+      const r = http.request({ host: '127.0.0.1', port: PX, path: p, method, headers: Object.assign({ host: host || 'sim.example.com' }, data ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {}) }, rs => {
+        let t = ''; rs.on('data', d => t += d); rs.on('end', () => { let j = null; try { j = JSON.parse(t); } catch (e) { } res({ status: rs.statusCode, text: t, json: j, headers: rs.headers }); });
+      }); r.on('error', rej); if (data) r.write(data); r.end();
+    });
+    srv = await start();
+    r = await pw('GET', '/bms/site1/api/state'); assert.strictEqual(r.status, 403); assert.ok(/allowedHosts/.test(r.text), 'the 403 says how to fix it');
+    await stop(srv); srv = await start(['--allow-host', 'sim.example.com,other.example.com']);
+    for (const pg of ['/bms/site1/', '/bms/site1', '/bms/site1/sim', '/bms/site1/import']) { r = await pw('GET', pg); assert.strictEqual(r.status, 200, pg); assert.ok(/text\/html/.test(r.headers['content-type'])); }
+    r = await pw('GET', '/bms/site1/api/state', undefined, 'SIM.example.com:443'); assert.strictEqual(r.status, 200); assert.strictEqual(r.json.devices.length, 3);
+    r = await pw('POST', '/bms/site1/api/override', { deviceInstance: 1001, object: 'AV:2', value: 7 }); assert.strictEqual(r.status, 200); assert.strictEqual(r.json.value, 7);
+    assert.strictEqual((await pw('GET', '/bms/site1/api/state', undefined, 'evil.example.com')).status, 403, 'hosts not listed are still refused');
+    r = await web('GET', '/'); assert.strictEqual(r.headers.location, 'bacnet-sim', 'root redirect is relative');
+    for (const f of ['ui.html', 'sim.html', 'import.html']) assert.ok(!/(href|src|fetch\()\s*=?\s*["'(]\/(?!\/)/.test(fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8')), f + ' has no absolute paths');
+    await stop(srv); proxy.close(); ok('reverse proxy: pages and API work under a path prefix; allowedHosts / --allow-host admits the proxy host, others still get 403');
+
     // --- --network override and port conflict message
     srv = await start(['--network', '2468']); assert.strictEqual((await web('GET', '/bacnet-sim/api/state')).json.network, 2468); await stop(srv); ok('--network overrides the stored network');
     const hold = dgram.createSocket('udp4'); await new Promise(res => hold.bind(UDP, '127.0.0.1', res));

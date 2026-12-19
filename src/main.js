@@ -6,7 +6,7 @@
 // Zero npm dependencies - only Node built-ins - so it bundles into one .exe.
 // ============================================================================
 const fs = require('fs'), path = require('path'), http = require('http'), dgram = require('dgram');
-const VERSION = '1.1.4';
+const VERSION = '1.1.5';
 let isSea = false; try { isSea = require('node:sea').isSea(); } catch (e) { /* older Node or not a single-executable app */ }
 
 // Assets are embedded by build.js (__ASSETS__); when run from source they are read from this folder.
@@ -23,6 +23,7 @@ const DEFAULTS = {
   network: 1000,                      // virtual BACnet network number (default for a NEW state file)
   httpPort: 8080,                     // web UI / admin API; 0 = disabled
   httpBind: '127.0.0.1',              // 127.0.0.1 = this PC only; 0.0.0.0 = reachable from the network
+  allowedHosts: [],                   // extra Host names accepted while httpBind is local (for a reverse proxy that passes its own host name on)
   stateFile: 'bacnet-sim-state.json',
   verbose: false                      // print every protocol log entry to the console
 };
@@ -36,11 +37,12 @@ Usage: bacnet-sim [options]
   --network <n>          virtual BACnet network number; overrides the one stored in the state file
   --http-port <n>        web UI port (default ${DEFAULTS.httpPort}, 0 = off)
   --http-bind <ip>       web UI bind address (default ${DEFAULTS.httpBind})
+  --allow-host <names>   comma-separated host names a reverse proxy may send while the web UI is local-only
   --state <file>         state file (default ${DEFAULTS.stateFile})
   --verbose              print protocol log to the console
   --version, --help
 `;
-const VALUE_FLAGS = ['config', 'udp-port', 'bind', 'broadcast', 'network', 'http-port', 'http-bind', 'state'];
+const VALUE_FLAGS = ['config', 'udp-port', 'bind', 'broadcast', 'network', 'http-port', 'http-bind', 'state', 'allow-host'];
 function parseArgs(argv) {                                      // tolerant: ignores anything that is not a --flag (the exe path may appear in argv)
   const o = {};
   for (let i = 1; i < argv.length; i++) {
@@ -77,6 +79,10 @@ if (args.bind) cfg.bindAddress = args.bind;
 if (args.broadcast) cfg.broadcastAddress = args.broadcast;
 if (args['http-port'] !== undefined) cfg.httpPort = Number(args['http-port']);
 if (args['http-bind']) cfg.httpBind = args['http-bind'];
+if (args['allow-host']) cfg.allowedHosts = args['allow-host'].split(',');
+if (typeof cfg.allowedHosts === 'string') cfg.allowedHosts = cfg.allowedHosts.split(',');
+if (!Array.isArray(cfg.allowedHosts)) fatal('allowedHosts must be a list of host names, for example ["sim.example.com"]');
+cfg.allowedHosts = cfg.allowedHosts.map(h => String(h).trim().toLowerCase()).filter(Boolean);
 if (args.state) cfg.stateFile = args.state;
 if (args.verbose) cfg.verbose = true;
 const forceNetwork = args.network !== undefined;
@@ -148,13 +154,15 @@ let server = null;
 function startHttp() {
   if (cfg.httpPort === 0) return ready();
   const loopback = ['127.0.0.1', '::1', 'localhost'].includes(cfg.httpBind);
+  const hostName = h => { h = String(h || '').toLowerCase(); const m = h.match(/^\[([^\]]*)\](:\d+)?$/); return m ? '[' + m[1] + ']' : h.replace(/:\d+$/, ''); };
+  const hostOk = h => { const n = hostName(h); return ['localhost', '127.0.0.1', '[::1]'].includes(n) || cfg.allowedHosts.includes(n) || cfg.allowedHosts.includes('*'); };
   server = http.createServer((req, res) => {
     const send = (code, body, type) => { res.writeHead(code, { 'content-type': type || 'text/plain; charset=utf-8', 'cache-control': 'no-store' }); res.end(body); };
     // DNS-rebinding protection when only reachable locally
-    if (loopback && !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host || '')) return send(403, 'forbidden host');
+    if (loopback && !hostOk(req.headers.host)) return send(403, 'forbidden host ' + hostName(req.headers.host) + ': add it to allowedHosts in bacnet-sim.json (or --allow-host) to use the simulator through a reverse proxy');
     let u; try { u = new URL(req.url, 'http://localhost'); } catch (e) { return send(400, 'bad request'); }
     const p = u.pathname.replace(/\/+$/, '') || '/';
-    if (p === '/') { res.writeHead(302, { location: '/bacnet-sim' }); return res.end(); }
+    if (p === '/') { res.writeHead(302, { location: 'bacnet-sim' }); return res.end(); }   // relative, so it stays under a reverse proxy's path prefix
     if (p === '/bacnet-sim') return req.method === 'GET' ? send(200, A.ui, 'text/html; charset=utf-8') : send(405, 'method not allowed');
     if (p === '/bacnet-sim/sim') return req.method === 'GET' ? send(200, A.simPage, 'text/html; charset=utf-8') : send(405, 'method not allowed');
     if (p === '/bacnet-sim/import') return req.method === 'GET' ? send(200, A.importPage, 'text/html; charset=utf-8') : send(405, 'method not allowed');

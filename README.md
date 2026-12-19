@@ -7,7 +7,7 @@ A BACnet/IP device simulator for HVAC / BMS engineers. One process presents any 
 | | |
 |---|---|
 | **Windows program** | **[bacnet-sim.exe](https://github.com/stevereids/bacnet-sim/releases/latest/download/bacnet-sim.exe)** - latest release, one file, no install (64-bit Windows 10/11/Server) |
-| **User Guide (PDF)** | **[BACnet-Sim-User-Guide.pdf](https://github.com/stevereids/bacnet-sim/raw/main/docs/BACnet-Sim-User-Guide.pdf)** - 23 pages: setup, web page, API, alarms, trend logs and schedules, Windows service, EDE import, troubleshooting ([view on GitHub](docs/BACnet-Sim-User-Guide.pdf)) |
+| **User Guide (PDF)** | **[BACnet-Sim-User-Guide.pdf](https://github.com/stevereids/bacnet-sim/raw/main/docs/BACnet-Sim-User-Guide.pdf)** - 27 pages: setup, reverse proxy, web page, API, alarms, trend logs, schedules and exception schedules, Windows service, EDE import, troubleshooting ([view on GitHub](docs/BACnet-Sim-User-Guide.pdf)) |
 | **Node-RED flow** | [bacnet-sim-flow.json](https://raw.githubusercontent.com/stevereids/bacnet-sim/main/node-red/bacnet-sim-flow.json) (right-click, Save link as) |
 | **All versions** | [Releases page](https://github.com/stevereids/bacnet-sim/releases) |
 
@@ -24,8 +24,9 @@ Runs two ways, from the same source (`src/`):
 ## Features
 
 - Who-Is / I-Am, Who-Has, ReadProperty, ReadPropertyMultiple, ReadRange, WriteProperty, SubscribeCOV, LifeSafetyOperation, intrinsic alarming with Notification Classes, confirmed and unconfirmed event notifications.
-- Objects: Device, AI, AO, AV, BI, BO, BV, MSI, MSO, MSV, Notification Class, Trend Log, Schedule, and **Calendar, Event Enrollment, Loop (PID), Life Safety Point, Life Safety Zone, Accumulator, Access Door, Access Point**.
+- Objects: Device, AI, AO, AV, BI, BO, BV, MSI, MSO, MSV, Notification Class, Trend Log, Schedule (weekly and **exception schedules**: special events by date, date range, week-and-day or Calendar reference, with priorities), and **Calendar, Event Enrollment, Loop (PID), Life Safety Point, Life Safety Zone, Accumulator, Access Door, Access Point**.
 - Web UI (`/bacnet-sim`) and JSON admin API; **simulation settings page** (`/bacnet-sim/sim`) to inspect every point's live value and change its simulation (sine, ramp, random, toggle, follow, static), write values, set out-of-service/fault/alarm flags and apply one setting to many points at once; **EDE import page** (`/bacnet-sim/import`) to clear, add or update devices from EDE files, with a restart option.
+- Works behind a reverse proxy (nginx, IIS, Apache, Caddy) under any path; see [docs/standalone.md](docs/standalone.md#behind-a-reverse-proxy).
 - `tools/ede-to-state.js`: the same converter as a command line script, producing a state file offline.
 
 ## Quick start

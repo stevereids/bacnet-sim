@@ -69,10 +69,29 @@ On first run a `bacnet-sim.json` is created beside the exe (edit it, then restar
 | `network` | 1000 | Virtual BACnet network number. Used for a **new** state file; afterwards the number stored in the state file wins (change it in the UI, or start once with `--network N`). |
 | `httpPort` | 8080 | Web UI/API port; `0` disables it. |
 | `httpBind` | 127.0.0.1 | `127.0.0.1` = this PC only. `0.0.0.0` = other PCs can open the UI. **There is no login** - only do that on a trusted network. |
+| `allowedHosts` | `[]` | Extra host names accepted in the `Host` header while `httpBind` is local, e.g. `["sim.example.com"]`. Needed when a reverse proxy on this PC passes its public host name on; see *Behind a reverse proxy*. |
 | `stateFile` | bacnet-sim-state.json | Devices, objects, alarms, recipients, event state. Relative paths are beside the exe. |
 | `verbose` | false | Print every protocol log line (Who-Is, I-Am, reads, writes, COV, events) to the console. |
 
-Command-line options override the file: `--config <file> --udp-port N --bind IP --broadcast IP --network N --http-port N --http-bind IP --state <file> --verbose --help --version`.
+Command-line options override the file: `--config <file> --udp-port N --bind IP --broadcast IP --network N --http-port N --http-bind IP --allow-host name1,name2 --state <file> --verbose --help --version`.
+
+### Behind a reverse proxy
+
+The web pages and the API work behind a reverse proxy (nginx, IIS with ARR, Apache, Caddy), including HTTPS and a path prefix: every page works out its links and API calls from its own address, so `https://bms.example.com/sim/` mapped to `http://127.0.0.1:8080/bacnet-sim/` works as well as the plain `/bacnet-sim` path. Keep `httpBind` at `127.0.0.1` with the proxy on the same PC, so only the proxy can reach the simulator.
+
+- **Host check.** With a local `httpBind` the simulator refuses requests whose `Host` header is not `localhost`/`127.0.0.1` (403 "forbidden host"), which blocks DNS-rebinding attacks from web pages. A proxy that forwards its own public name (nginx `proxy_set_header Host $host`, Apache `ProxyPreserveHost On`, Caddy, IIS ARR "preserve host") must have that name listed in `allowedHosts` (or `--allow-host`). nginx's default (`Host` = the upstream address) needs nothing.
+- **Upload size.** EDE imports are sent as one JSON request (up to 5 MB). Raise the proxy's limit if a large import fails with "HTTP 413" (nginx `client_max_body_size 10m;`, IIS `maxAllowedContentLength`).
+- **Login.** The simulator has no login of its own; add authentication on the proxy if it is reachable by others.
+
+nginx example (simulator under `/sim/` on the proxy's HTTPS site):
+
+```
+location /sim/ {
+    proxy_pass http://127.0.0.1:8080/bacnet-sim/;
+    proxy_set_header Host $host;          # then: "allowedHosts": ["bms.example.com"]
+    client_max_body_size 10m;
+}
+```
 
 **Moving from the Node-RED version**: copy its `bacnet-sim-state.json` (in the Node-RED user folder) next to `bacnet-sim.exe` - same format, all your devices and alarm settings carry over.
 

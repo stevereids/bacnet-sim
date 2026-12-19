@@ -5,6 +5,7 @@
   "network": 1000,
   "httpPort": 8080,
   "httpBind": "127.0.0.1",
+  "allowedHosts": [],
   "stateFile": "bacnet-sim-state.json",
   "verbose": false
 }

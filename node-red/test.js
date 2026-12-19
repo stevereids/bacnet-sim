@@ -628,7 +628,7 @@ t('Schedule properties and weekly schedule encoding', () => {
   const [m] = udp(to(1, rp(5, [17, 1], 123))); const d = unwrap(m).a.data; assert.ok(d.length > 70);
   const s = rawRP(1, [17, 1], 123, 6); assert.ok(s.tag().open); assert.ok(s.tag().close, 'Saturday is empty');
   const e = rawRP(1, [17, 1], 32); assert.deepStrictEqual([...e.app().v], WILD4); assert.deepStrictEqual([...e.app().v], WILD4);
-  const [m3] = udp(to(1, rp(6, [17, 1], 38))); assert.deepStrictEqual(errM(m3), [2, 32]);
+  assert.strictEqual(read(1, [17, 1], 38, 0).v, 0, 'Exception_Schedule starts empty');
 });
 t('Schedule evaluation, writes to referenced property at Priority_For_Writing', () => {
   clk = new Date(2026, 11, 21, 6, 59, 40).getTime(); adv(1);
@@ -686,6 +686,65 @@ t('Persistence: trend buffer, trend and schedule settings survive save/load; old
   const old = JSON.parse(json); old.devices.forEach(dv => { dv.objs = dv.objs.filter(o => o.t !== 'TL' && o.t !== 'SCH'); });
   for (const k in store) delete store[k]; run({ topic: 'load', payload: JSON.stringify(old) });
   assert.ok(store.S.devices.every(dv => dv.objs.filter(o => o.t === 'TL').length === 1 && dv.objs.filter(o => o.t === 'SCH').length === 1)); assert.strictEqual(read(1, [20, 1], 141).v, 0);
+});
+
+t('Exception schedule: special events by date and calendar reference, priority, NULL relinquish, array writes, API, persistence', () => {
+  apiOk('POST', 'schedule-config', { deviceInstance: 1001, valueType: 'enumerated', default: 0, priority: 10, targets: [{ object: 'BO:1' }], effective: null, exceptions: [],
+    weekly: { mon: [{ time: '07:00', value: 1 }, { time: '18:00', value: 0 }], tue: [{ time: '07:00', value: 1 }, { time: '18:00', value: 0 }], wed: [{ time: '07:00', value: 1 }, { time: '18:00', value: 0 }], thu: [{ time: '07:00', value: 1 }, { time: '18:00', value: 0 }], fri: [{ time: '07:00', value: 1 }, { time: '18:00', value: 0 }] } });
+  if (!store.S.devices[0]._idx['CAL:1']) apiOk('POST', 'object-add', { deviceInstance: 1001, type: 'calendar', instance: 1 });
+  apiOk('POST', 'xo-config', { deviceInstance: 1001, object: 'CAL:1', set: { dateList: [{ date: '2026-12-24' }] } });
+  const se = (period, tvs, prio) => Buffer.concat([period, E.open(2), ...tvs.flatMap(([h, m, v]) => [E.timeRaw([h, m, 0, 0]), v === null ? E.null() : E.enum(v)]), E.close(2), E.uint(prio, 3)]);
+  const xmas = Buffer.concat([E.open(0), E.dateRaw([126, 12, 25, 5], 0), E.close(0)]), calRef = E.objId(6, 1, 1);
+  const ev1 = se(xmas, [[0, 0, 0]], 5), ev2 = se(calRef, [[20, 0, 1], [22, 0, null]], 10), ev3 = se(xmas, [[9, 0, 1]], 3);
+  assert.strictEqual(wr2(1, 1, [17, 1], 38, undefined, Buffer.concat([ev1, ev2, ev3])), 'ok');
+  assert.strictEqual(read(1, [17, 1], 38, 0).v, 3);
+  const at = (d, h, m) => { clk = new Date(2026, 11, d, h, m, 0).getTime(); adv(2); return read(1, [17, 1], 85).v; };
+  const bo = () => store.S.devices[0]._idx['BO:1'].pa[9];
+  assert.strictEqual(at(24, 19, 0), 0, 'Thu 19:00: weekly 0, calendar exception not yet in force');
+  assert.strictEqual(at(24, 21, 0), 1, 'Thu 21:00: exception via CAL:1 -> 1'); assert.strictEqual(bo(), 1);
+  assert.strictEqual(apiOk('GET', 'schedule', undefined, { device: 1001 })[1][0].payload.source, 'exception 2 (priority 10)');
+  assert.strictEqual(at(24, 22, 30), 0, 'Thu 22:30: NULL relinquishes to the weekly schedule');
+  assert.strictEqual(apiOk('GET', 'schedule', undefined, { device: 1001 })[1][0].payload.source, 'weekly schedule');
+  assert.strictEqual(at(25, 8, 0), 0, 'Christmas 08:00: priority 5 exception overrides weekly 1');
+  assert.strictEqual(at(25, 10, 0), 1, 'Christmas 10:00: priority 3 exception wins');
+  assert.strictEqual(at(23, 21, 0), 0, 'Wed 23rd: calendar does not match');
+  apiOk('POST', 'xo-config', { deviceInstance: 1001, object: 'CAL:1', set: { dateList: [{ date: '2026-12-23' }] } });
+  assert.strictEqual(at(23, 21, 0), 1, 'calendar change is picked up');
+  // encoding of element 2 (calendar reference) and element 1 (calendar entry)
+  let r = rawRP(1, [17, 1], 38, 2); let x = r.tag(); assert.ok(x.ctx && x.num === 1); assert.deepStrictEqual(r.objid(x), { type: 6, inst: 1 });
+  x = r.tag(); assert.ok(x.open && x.num === 2); assert.deepStrictEqual([...r.app().v], [20, 0, 0, 0]); assert.deepStrictEqual(r.app(), { t: 'enumerated', v: 1 }); assert.deepStrictEqual([...r.app().v], [22, 0, 0, 0]); assert.strictEqual(r.app().t, 'null');
+  x = r.tag(); assert.ok(x.close && x.num === 2); x = r.tag(); assert.ok(x.ctx && x.num === 3); assert.strictEqual(r.uint(x.len), 10);
+  r = rawRP(1, [17, 1], 38, 1); x = r.tag(); assert.ok(x.open && x.num === 0); x = r.tag(); assert.ok(x.ctx && x.num === 0 && x.len === 4); assert.deepStrictEqual([...r.raw(4)], [126, 12, 25, 5]); assert.ok(r.tag().close);
+  // whole-array read decodes back to the same three events
+  const [mw] = udp(to(1, rp(3, [17, 1], 38))); assert.ok(unwrap(mw).a.data.length > 40);
+  // array index writes and errors
+  assert.strictEqual(wr2(1, 1, [17, 1], 38, 2, se(calRef, [[6, 0, 1]], 8)), 'ok'); assert.strictEqual(store.S.devices[0]._idx['SCH:1'].ex[1].prio, 8);
+  assert.deepStrictEqual(wr2(1, 1, [17, 1], 38, 4, ev1), [2, 42]);
+  assert.deepStrictEqual(wr2(1, 1, [17, 1], 38, 1, se(xmas, [[0, 0, 0]], 0)), [2, 37], 'priority 0');
+  assert.deepStrictEqual(wr2(1, 1, [17, 1], 38, 1, se(E.objId(4, 1, 1), [[0, 0, 0]], 4)), [2, 37], 'reference must be a calendar');
+  assert.strictEqual(wr2(1, 1, [17, 1], 38, 0, E.uint(1)), 'ok'); assert.strictEqual(read(1, [17, 1], 38, 0).v, 1);
+  assert.strictEqual(wr2(1, 1, [17, 1], 38, 0, E.uint(2)), 'ok'); assert.strictEqual(read(1, [17, 1], 38, 0).v, 2);
+  assert.strictEqual(wr2(1, 1, [17, 1], 38, 0, E.uint(0)), 'ok');
+  { const [ma] = udp(to(1, B.apdu.confirmedReq(11, 14, Buffer.concat([E.objId(17, 1, 0), E.open(1), E.enum(8, 0), E.close(1)])))); from(ma, 1);
+    assert.ok(unwrap(ma).a.data.includes(Buffer.from([0x29, 0x26, 0x4e])), 'RPM ALL on the schedule includes Exception_Schedule (38)'); }
+  // admin API
+  const sc = apiOk('POST', 'schedule-config', { deviceInstance: 1001, exceptions: [
+    { date: '*-12-25', priority: 4, times: [{ time: '00:00', value: 0 }] },
+    { from: '2026-12-28', to: '2026-12-31', priority: 6, times: [{ time: '09:00', value: 1 }, { time: '13:00', value: null }] },
+    { month: 'any', week: 6, weekday: 5, times: [{ time: '16:00', value: 0 }] },
+    { calendar: 'CAL:1', priority: 2, times: [{ time: '00:00', value: 0 }] }] })[1][0].payload.schedule;
+  assert.strictEqual(sc.exceptions.length, 4); assert.deepStrictEqual(sc.exceptions[0], { date: '*-12-25', priority: 4, times: [{ time: '00:00:00', type: 'enumerated', value: 0 }] });
+  assert.strictEqual(sc.exceptions[2].priority, 16, 'priority defaults to 16'); assert.strictEqual(sc.exceptions[3].calendar, 'CAL:1'); assert.strictEqual(sc.exceptions[1].times[1].value, null);
+  assert.strictEqual(at(29, 10, 0), 1, 'range exception'); assert.strictEqual(at(29, 14, 0), 1, 'NULL relinquishes to weekly 1');
+  assert.strictEqual(at(25, 23, 0), 0); assert.strictEqual(read(1, [17, 1], 38, 0).v, 4);
+  for (const b of [{ exceptions: {} }, { exceptions: [{ times: [] }] }, { exceptions: [{ date: '2026-13-01', times: [] }] }, { exceptions: [{ date: '*-12-25', priority: 17, times: [] }] },
+    { exceptions: [{ calendar: 'AI:1', times: [] }] }, { exceptions: [{ date: '*-12-25' }] }, { exceptions: [{ date: '*-12-25', times: [{ time: '25:00', value: 1 }] }] }])
+    assert.strictEqual(api('POST', 'schedule-config', Object.assign({ deviceInstance: 1001 }, b))[1][0].statusCode, 400, JSON.stringify(b));
+  // persistence
+  store.S.tickN = 29; const json = run({ topic: 'tick' })[2][0].payload;
+  for (const k in store) delete store[k]; run({ topic: 'load', payload: json });
+  assert.strictEqual(store.S.devices[0]._idx['SCH:1'].ex.length, 4); assert.strictEqual(apiOk('GET', 'schedule', undefined, { device: 1001 })[1][0].payload.exceptions[3].calendar, 'CAL:1');
+  apiOk('POST', 'schedule-config', { deviceInstance: 1001, exceptions: [] });
 });
 
 t('Trend log buffer-ready reporting: threshold, class 3, BUFFER_READY event values, counters, disabled behaviour, validation, persistence', () => {

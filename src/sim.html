@@ -36,7 +36,7 @@ aside{align-self:start;position:sticky;top:62px;max-height:calc(100vh - 76px);ov
  <span class="sp"></span>
  <span id="conn" class="mut">connecting</span>
  <button id="refresh" title="Reload the settings from the simulator">Refresh</button>
- <a id="back" href="../bacnet-sim">Main page</a>
+ <a id="back" href="./">Main page</a>
 </header>
 <div class="bar">
  <input id="q" type="search" placeholder="Filter by object or name" style="width:220px">
@@ -52,7 +52,7 @@ aside{align-self:start;position:sticky;top:62px;max-height:calc(100vh - 76px);ov
 <div id="toast"></div>
 <script>
 'use strict';
-const API = location.pathname.replace(/\/+$/, '').replace(/\/sim$/, '') + '/api/';
+const HOME = location.pathname.replace(/\/+$/, '').replace(/\/sim$/, ''), API = HOME + '/api/';   // works under any reverse-proxy path
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const AN = ['AI', 'AO', 'AV'], BIN = ['BI', 'BO', 'BV'], MS = ['MSI', 'MSO', 'MSV'], POINT = AN.concat(BIN, MS);
@@ -90,7 +90,7 @@ const st = { dev: null, devs: [], objs: [], cfg: {}, sel: null, checked: new Set
 function toast(t, err) { const e = $('toast'); e.textContent = t; e.className = 'show' + (err ? ' err' : ''); clearTimeout(toast.t); toast.t = setTimeout(() => e.className = '', err ? 5000 : 2200); }
 async function call(cmd, body) {
  const r = await fetch(API + cmd, body === undefined ? { cache: 'no-store' } : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
- let j; try { j = await r.json(); } catch (e) { throw new Error('HTTP ' + r.status); }
+ let j; try { j = await r.json(); } catch (e) { throw new Error('HTTP ' + r.status + ' ' + r.statusText + (r.status === 413 ? ' - the request is larger than a proxy allows' : '') + ' (not a reply from the simulator API)'); }
  if (!r.ok || (j && j.error)) throw new Error(j && j.error || 'HTTP ' + r.status);
  return j;
 }
@@ -186,7 +186,7 @@ function renderEditor() {
  const kind = kindOf(st.sel), s = c.sim || { mode: 'static' };
  let h = '<div class="sec"><div class="mut" style="font-size:12px">' + esc(st.sel) + (c.desc ? ' \u00B7 ' + esc(c.desc) : '') + '</div><div style="font-weight:600;margin:2px 0 6px">' + esc(c.name) + '</div><div class="big" id="lv">' + esc(o ? fmtVal(st.sel, o.value) : '-') + '</div><svg id="spark" preserveAspectRatio="none"></svg><div class="mut" style="font-size:11px" id="sparkinfo"></div></div>';
  if (kind === 'other') {
-  h += '<div class="sec"><p class="note">This object type has no value simulation here. Configure it on the <a href="../bacnet-sim">main page</a> (trend logs, schedules, notification classes and the additional object types have their own sections there).</p></div>';
+  h += '<div class="sec"><p class="note">This object type has no value simulation here. Configure it on the <a href="' + esc(HOME + '/') + '">main page</a> (trend logs, schedules, notification classes and the additional object types have their own sections there).</p></div>';
   ed.innerHTML = h; renderLive(); renderBulk(); return;
  }
  st.mode = s.mode && MODES[kind].includes(s.mode) ? s.mode : 'static';
@@ -283,6 +283,7 @@ function renderLive() {
 }
 window.addEventListener('beforeunload', e => { if (st.dirty) { e.preventDefault(); e.returnValue = ''; } });
 
+$('back').href = HOME + '/';
 (async function start() {
  try { await loadDevices(); const m = location.hash.match(/^#\d+\/(.+)$/); await selectDevice(st.dev); if (m && st.cfg[decodeURIComponent(m[1])]) { st.sel = decodeURIComponent(m[1]); history.replaceState(null, '', '#' + st.dev + '/' + st.sel); render(); renderEditor(); } }
  catch (e) { $('conn').className = 'bad'; $('conn').textContent = e.message; }
