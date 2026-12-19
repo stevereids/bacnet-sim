@@ -1,6 +1,6 @@
 # BACnet/IP Simulator
 
-A BACnet/IP device simulator for HVAC / BMS engineers. One process presents any number of simulated devices behind a **virtual BACnet router** on a single UDP port, and acts as a **BBMD** with a foreign device table, so remote tools can register and see the devices.
+A BACnet/IP device simulator for HVAC / BMS engineers. One process presents any number of simulated devices behind a **virtual BACnet router** on a single UDP port, and acts as a **BBMD** with a foreign device table, so remote tools can register and see the devices. The standalone program can also run a **BACnet/SC hub**, so BACnet Secure Connect nodes (e.g. Desigo CC) can connect over `wss://` and see the same devices.
 
 ## Download
 
@@ -20,12 +20,14 @@ Runs two ways, from the same source (`src/`):
 | **Standalone Windows program** | [download `bacnet-sim.exe`](https://github.com/stevereids/bacnet-sim/releases/latest/download/bacnet-sim.exe), or build it with `build.bat` | [docs/standalone.md](docs/standalone.md) |
 | **Node-RED flow** | import `node-red/bacnet-sim-flow.json` | [docs/node-red.md](docs/node-red.md) |
 | **New object types, import page, restart** | | [docs/objects-and-import.md](docs/objects-and-import.md) |
+| **BACnet/SC hub, certificates, Desigo CC** | standalone program only | [docs/bacnet-sc.md](docs/bacnet-sc.md) |
 
 ## Features
 
 - Who-Is / I-Am, Who-Has, ReadProperty, ReadPropertyMultiple, ReadRange, WriteProperty, SubscribeCOV, LifeSafetyOperation, intrinsic alarming with Notification Classes, confirmed and unconfirmed event notifications.
 - Objects: Device, AI, AO, AV, BI, BO, BV, MSI, MSO, MSV, Notification Class, Trend Log, Schedule (weekly and **exception schedules**: special events by date, date range, week-and-day or Calendar reference, with priorities), and **Calendar, Event Enrollment, Loop (PID), Life Safety Point, Life Safety Zone, Accumulator, Access Door, Access Point**.
 - Web UI (`/bacnet-sim`) and JSON admin API; **simulation settings page** (`/bacnet-sim/sim`) to inspect every point's live value and change its simulation (sine, ramp, random, toggle, follow, static), write values, set out-of-service/fault/alarm flags and apply one setting to many points at once; **EDE import page** (`/bacnet-sim/import`) to clear, add or update devices from EDE files, with a restart option.
+- **BACnet/SC hub** (standalone program): TLS 1.3 WebSocket hub with mutual certificate authentication, forwarding between SC nodes, simulated devices reachable from SC; built-in lab CA, certificate and CSR-signing tools (`--sc-make-certs`, `--sc-sign-csr`); hub status on the web page. See [docs/bacnet-sc.md](docs/bacnet-sc.md).
 - Works behind a reverse proxy (nginx, IIS, Apache, Caddy) under any path; see [docs/standalone.md](docs/standalone.md#behind-a-reverse-proxy).
 - `tools/ede-to-state.js`: the same converter as a command line script, producing a state file offline.
 
@@ -46,10 +48,10 @@ Bump `version` in `package.json` and push to `main`. When the tests pass, CI bui
 ## Layout
 
 ```
-src/            bacnet-codec.js  engine.js  ede-core.js  ui.html  import.html  main.js   (single source of truth)
+src/            bacnet-codec.js  engine.js  ede-core.js  ui.html  import.html  main.js  bacnet-sc.js (BACnet/SC hub, standalone only)
 node-red/       build-flow.js (builds the flow from src/), bacnet-sim-flow.json (generated), tests
 tools/          ede-to-state CLI (generated from src/ede-core.js), tests, sample EDE files
-test/           standalone (UDP/HTTP end to end) and object-type tests
+test/           standalone (UDP/HTTP end to end), BACnet/SC hub (TLS/WebSocket end to end) and object-type tests
 build.js        bundles src/ and builds the Windows exe
 ```
 

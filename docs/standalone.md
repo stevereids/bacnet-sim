@@ -72,8 +72,10 @@ On first run a `bacnet-sim.json` is created beside the exe (edit it, then restar
 | `allowedHosts` | `[]` | Extra host names accepted in the `Host` header while `httpBind` is local, e.g. `["sim.example.com"]`. Needed when a reverse proxy on this PC passes its public host name on; see *Behind a reverse proxy*. |
 | `stateFile` | bacnet-sim-state.json | Devices, objects, alarms, recipients, event state. Relative paths are beside the exe. |
 | `verbose` | false | Print every protocol log line (Who-Is, I-Am, reads, writes, COV, events) to the console. |
+| `scHub` | `{"enabled": false, ...}` | BACnet/SC hub settings (port, certificate files, ...); see [bacnet-sc.md](bacnet-sc.md). |
 
 Command-line options override the file: `--config <file> --udp-port N --bind IP --broadcast IP --network N --http-port N --http-bind IP --allow-host name1,name2 --state <file> --verbose --help --version`.
+BACnet/SC: `--sc-hub --sc-port N`, and the certificate commands `--sc-make-certs [--sc-names a,b] --sc-sign-csr <file> --sc-make-node <name>` (see [bacnet-sc.md](bacnet-sc.md)).
 
 ### Behind a reverse proxy
 
@@ -121,7 +123,8 @@ Every device also has a Trend Log (`TL:1`, logs `AI:1` every 60 s by default) an
 ---------------------------------------------------------------------------------------------------
 ## 6. For developers
 
-* `src/engine.js` and `src/bacnet-codec.js` are byte-for-byte the engine used in the Node-RED flow; `src/main.js` is the runner (UDP socket, HTTP server, state file, 1 s tick). No npm dependencies.
+* `src/engine.js` and `src/bacnet-codec.js` are byte-for-byte the engine used in the Node-RED flow; `src/main.js` is the runner (UDP socket, HTTP server, state file, 1 s tick); `src/bacnet-sc.js` is the BACnet/SC hub and certificate tools (standalone only). No npm dependencies.
+* `node test/sc-hub.test.js` tests the BACnet/SC hub end to end over real TLS/WebSocket connections (certificates, connect, discovery and ReadProperty over SC, forwarding between nodes, duplicate VMAC, heartbeat, NAKs).
 * `npm start` runs from source; `npm test` runs the end-to-end test (real UDP/HTTP sockets: discovery, routed ReadProperty, web API, alarm delivery, foreign-device registration, persistence across restart, port-conflict handling). `set ENTRY=dist\bacnet-sim.js && npm test` tests the bundle; `set ENTRY=dist\bacnet-sim.exe` tests the exe.
 * `node build.js --bundle-only` writes just `dist\bacnet-sim.js`.
 * To pick up engine changes from the Node-RED project, copy its `engine.js`, `bacnet-codec.js`, `ui.html` into `src\` and rebuild.

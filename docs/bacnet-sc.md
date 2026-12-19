@@ -1,0 +1,112 @@
+# BACnet Secure Connect (BACnet/SC) hub
+
+The standalone program (`bacnet-sim.exe` or `node src/main.js`) can run a **BACnet/SC hub** alongside its BACnet/IP port.
+BACnet/SC nodes such as Desigo CC, other front-ends or SC controllers connect to it with `wss://<this PC>:4443`. They then see the
+simulated devices on the virtual network (1000 by default), routed through the hub's own node, just as BACnet/IP clients do.
+They can also exchange messages with each other through the hub.
+
+```
+ Desigo CC (SC node) ──wss──┐
+ SC controller       ──wss──┤  bacnet-sim: hub function + node (VMAC xx:xx:..) ── router ── virtual net 1000: devices 1001, 1002, 1003 ...
+ other SC node       ──wss──┘                                                    └── BACnet/IP UDP 47808 (unchanged)
+```
+
+The Node-RED flow does not include the hub. It needs TLS server sockets, which a Node-RED function node cannot open.
+
+## Quick start
+
+1. **Make lab certificates** (once). In the folder that holds `bacnet-sim.exe`, run:
+
+   ```
+   bacnet-sim --sc-make-certs
+   ```
+
+   This creates `sc-certs\` containing:
+
+   | File | What it is |
+   |---|---|
+   | `ca.key`, `ca.crt`, `ca.cer` | The lab CA (certificate authority). **Keep `ca.key` private**: anyone who has it can issue certificates your hub accepts. |
+   | `hub.key`, `hub.crt`, `hub.cer` | The hub's operational certificate. It is valid for this PC's host name and IP addresses, plus any you add with `--sc-names sim.example.com,10.0.0.5`. |
+
+   `.crt` files are PEM and `.cer` files are the same certificate in DER form (double-click to import on Windows).
+   Running the command again reuses the CA and keeps an existing hub certificate. Delete `hub.crt` and `hub.key` to make a new one,
+   for example after the PC's IP address changes.
+
+2. **Enable the hub.** Either start with `bacnet-sim --sc-hub`, or set it in `bacnet-sim.json`:
+
+   ```json
+   "scHub": { "enabled": true, "port": 4443 }
+   ```
+
+   The console then shows `BACnet/SC    hub wss://MYPC:4443   VMAC 12:34:56:78:9A:BC   UUID ...`.
+   Allow inbound **TCP** 4443 in the Windows firewall (and in the security group on AWS).
+
+3. **Give each node a certificate from the lab CA** and make it trust `ca.cer`. See *Desigo CC* below, or for other tools:
+
+   ```
+   bacnet-sim --sc-sign-csr station.csr     # the device made a request: writes station.crt (PEM) and station.cer (DER)
+   bacnet-sim --sc-make-node mynode         # no request: makes sc-certs\mynode.key + mynode.crt for a tool that imports key + certificate
+   ```
+
+4. **Point the node at the hub**: primary hub URI `wss://<PC name or IP>:4443` (a path after the port is ignored).
+
+The web page (`/bacnet-sim`) gains a **BACnet/SC hub** panel listing connected nodes (VMAC, Device UUID, address, certificate name)
+and recent refused connections, with the reason, for example *TLS handshake failed: certificate verify failed*.
+Connections and disconnections also appear in the protocol log. `GET /bacnet-sim/api/sc` returns the same data as JSON.
+
+## Desigo CC
+
+Desigo CC's help topic *Creating and Importing Certificates for BACnet/SC* describes the general workflow: Desigo CC makes a
+certificate signing request, the hub side signs it and returns the signed certificate together with the root (CA) certificate.
+Here the simulator does the signing.
+
+1. On the Desigo CC PC, create a key and a request with OpenSSL as the Siemens help describes (`server.key`, `server.csr`).
+2. Copy `server.csr` to the simulator PC and run `bacnet-sim --sc-sign-csr server.csr`. This writes `server.crt` and `server.cer`.
+3. Back on the Desigo CC PC, combine the key and certificate into a PFX:
+   `openssl pkcs12 -export -in server.crt -inkey server.key -out server.pfx`
+4. Import `sc-certs\ca.cer` into the Windows **Trusted Root Certification Authorities** store and `server.pfx` into the
+   **Personal** store, as in the Siemens help.
+5. In the BACnet driver (*BT BACnet Stack Config*), add a BACnet/SC port: Primary URI `wss://<simulator PC>:4443`,
+   operational certificate = the imported `server` certificate.
+6. Discover the network. The simulated devices appear on network 1000 (or your number) behind the hub.
+
+If the connection is refused, check the hub panel on the simulator's web page. As a temporary check you can set
+`"verifyPeers": false`, which makes the hub accept nodes without a valid certificate. Leave it on for real use.
+
+## Settings (`scHub` in bacnet-sim.json)
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `enabled` | false | Run the hub (or start with `--sc-hub`). |
+| `port` | 4443 | TCP port of the hub URI (`--sc-port N`). |
+| `bind` | 0.0.0.0 | Local address to listen on. |
+| `certDir` | sc-certs | Folder used by `--sc-make-certs`, `--sc-make-node` and `--sc-sign-csr` (CA files). |
+| `certFile`, `keyFile` | sc-certs/hub.crt, sc-certs/hub.key | The hub's operational certificate and private key (PEM). You can use certificates from your own CA instead of the lab CA. |
+| `keyPassphrase` | "" | Passphrase if the key file is encrypted. |
+| `caFile` | sc-certs/ca.crt | Issuer certificate(s) the hub trusts for connecting nodes (PEM; several can be concatenated). |
+| `verifyPeers` | true | `false` accepts nodes without a valid certificate (troubleshooting only). |
+| `heartbeatTimeout` | 300 | Seconds. A node that sends nothing for twice this long is disconnected (nodes send Heartbeat-Requests). |
+| `maxConnections` | 64 | Maximum number of simultaneous node connections. |
+| `vmac`, `uuid` | "" | Hub VMAC (12 hex digits) and Device UUID. When empty, random values are created once and kept in `bacnet-sim-state-sc-identity.json` beside the state file. |
+
+## What is implemented
+
+* Hub function as described in ANSI/ASHRAE 135 Annex AB, using WebSocket sub-protocol `hub.bsc.bacnet.org` over TLS 1.3 with mutual
+  certificate authentication.
+* Connection handling: Connect-Request and Connect-Accept. A duplicate VMAC gets a NAK with NODE_DUPLICATE_VMAC; a reconnect with the
+  same Device UUID replaces the old connection. Also Heartbeat-Request/ACK, Disconnect-Request/ACK, and heartbeat timeout.
+* Forwarding: unicast messages to a known VMAC (the hub adds the origin and removes the destination) and broadcasts to all other
+  nodes. Header options are passed on unchanged.
+* The simulator's own node (the hub's VMAC): Encapsulated-NPDU to and from the virtual router and devices, Address-Resolution
+  (answered with no direct-connect URIs), Advertisement-Solicitation, and BVLC-Result NAKs for unknown functions, malformed headers
+  and 'must understand' options. I-Am / I-Am-Router-To-Network broadcasts go to the SC nodes as well as to UDP.
+* Lab certificate tools: RSA-2048 CA and operational certificates, with keys usable for both TLS server and client, and signing of
+  PKCS#10 requests (RSA or ECDSA keys).
+
+Not yet implemented:
+
+* **Node mode**: connecting the simulator to someone else's hub, with failover.
+* **Direct connections** (`dc.bsc.bacnet.org`).
+* **Routing between the BACnet/IP side and the SC network.** Both sides see the simulated devices, but BACnet/IP devices and SC
+  nodes do not see each other through the simulator.
+* A Network Port object describing the SC port.

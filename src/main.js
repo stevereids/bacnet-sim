@@ -3,16 +3,17 @@
 // BACnet/IP virtual-router + BBMD simulator - standalone runner (no Node-RED)
 // Hosts the same engine as the Node-RED flow: one UDP socket, a small HTTP
 // server for the web UI / admin API, a state file and a 1-second tick.
+// Optionally also a BACnet/SC hub (TLS WebSocket server, src/bacnet-sc.js).
 // Zero npm dependencies - only Node built-ins - so it bundles into one .exe.
 // ============================================================================
-const fs = require('fs'), path = require('path'), http = require('http'), dgram = require('dgram');
-const VERSION = '1.1.5';
+const fs = require('fs'), path = require('path'), http = require('http'), dgram = require('dgram'), crypto = require('crypto');
+const VERSION = '1.2.0';
 let isSea = false; try { isSea = require('node:sea').isSea(); } catch (e) { /* older Node or not a single-executable app */ }
 
 // Assets are embedded by build.js (__ASSETS__); when run from source they are read from this folder.
 const A = typeof __ASSETS__ !== 'undefined' ? __ASSETS__ : (() => {
   const rd = f => fs.readFileSync(path.join(__dirname, f), 'utf8');
-  return { codec: rd('bacnet-codec.js'), ede: rd('ede-core.js'), engine: rd('engine.js'), ui: rd('ui.html'), importPage: rd('import.html'), simPage: rd('sim.html') };
+  return { codec: rd('bacnet-codec.js'), ede: rd('ede-core.js'), engine: rd('engine.js'), sc: rd('bacnet-sc.js'), ui: rd('ui.html'), importPage: rd('import.html'), simPage: rd('sim.html') };
 })();
 
 // ------------------------------------------------------------------ settings
@@ -25,7 +26,22 @@ const DEFAULTS = {
   httpBind: '127.0.0.1',              // 127.0.0.1 = this PC only; 0.0.0.0 = reachable from the network
   allowedHosts: [],                   // extra Host names accepted while httpBind is local (for a reverse proxy that passes its own host name on)
   stateFile: 'bacnet-sim-state.json',
-  verbose: false                      // print every protocol log entry to the console
+  verbose: false,                     // print every protocol log entry to the console
+  scHub: {                            // BACnet Secure Connect hub (standalone program only)
+    enabled: false,
+    port: 4443,                       // TCP port of the wss:// hub URI
+    bind: '0.0.0.0',
+    certDir: 'sc-certs',              // where --sc-make-certs writes the lab CA and certificates
+    certFile: 'sc-certs/hub.crt',     // hub operational certificate (PEM, may include the chain)
+    keyFile: 'sc-certs/hub.key',      // its private key (PEM)
+    keyPassphrase: '',
+    caFile: 'sc-certs/ca.crt',        // issuer certificate(s) trusted for connecting nodes (PEM; several may be concatenated)
+    verifyPeers: true,                // false = accept nodes without a valid certificate (troubleshooting only)
+    heartbeatTimeout: 300,            // s; a node silent for twice this long is disconnected
+    maxConnections: 64,
+    vmac: '',                         // hub VMAC, 12 hex digits; empty = random, kept in the identity file
+    uuid: ''                          // hub Device UUID; empty = random, kept in the identity file
+  }
 };
 const HELP = `BACnet/IP virtual router + BBMD simulator ${VERSION}
 
@@ -41,15 +57,23 @@ Usage: bacnet-sim [options]
   --state <file>         state file (default ${DEFAULTS.stateFile})
   --verbose              print protocol log to the console
   --version, --help
+
+BACnet/SC hub (see docs/bacnet-sc.md):
+  --sc-hub               run the BACnet/SC hub (same as "scHub": {"enabled": true} in the settings file)
+  --sc-port <n>          hub TCP port (default ${DEFAULTS.scHub.port})
+  --sc-make-certs        create a lab CA and the hub certificate in the certDir folder, then exit
+  --sc-names <list>      extra host names / IP addresses for the hub certificate (with --sc-make-certs)
+  --sc-sign-csr <file>   sign a certificate request (.csr, e.g. from Desigo CC) with the lab CA, then exit
+  --sc-make-node <name>  create a key and certificate for another BACnet/SC node, then exit
 `;
-const VALUE_FLAGS = ['config', 'udp-port', 'bind', 'broadcast', 'network', 'http-port', 'http-bind', 'state', 'allow-host'];
+const VALUE_FLAGS = ['config', 'udp-port', 'bind', 'broadcast', 'network', 'http-port', 'http-bind', 'state', 'allow-host', 'sc-port', 'sc-names', 'sc-sign-csr', 'sc-make-node'];
 function parseArgs(argv) {                                      // tolerant: ignores anything that is not a --flag (the exe path may appear in argv)
   const o = {};
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i]; if (!a.startsWith('--')) continue;
     const eq = a.indexOf('='), k = eq < 0 ? a.slice(2) : a.slice(2, eq);
     if (VALUE_FLAGS.includes(k)) { o[k] = eq < 0 ? argv[++i] : a.slice(eq + 1); if (o[k] === undefined) fatal('missing value for --' + k); }
-    else if (['verbose', 'help', 'version'].includes(k)) o[k] = true;
+    else if (['verbose', 'help', 'version', 'sc-hub', 'sc-make-certs'].includes(k)) o[k] = true;
     else fatal('unknown option --' + k + '\n\n' + HELP);
   }
   return o;
@@ -70,6 +94,11 @@ const cfg = Object.assign({}, DEFAULTS);
 if (fs.existsSync(cfgPath)) {
   let j; try { j = JSON.parse(fs.readFileSync(cfgPath, 'utf8')); } catch (e) { fatal('cannot read ' + cfgPath + ': ' + e.message); }
   for (const k of Object.keys(DEFAULTS)) if (j[k] !== undefined) cfg[k] = j[k];
+  if (j.scHub !== undefined) {
+    if (!j.scHub || typeof j.scHub !== 'object') fatal('scHub must be an object, for example {"enabled": true}');
+    cfg.scHub = Object.assign({}, DEFAULTS.scHub, j.scHub);
+    for (const k of Object.keys(j.scHub)) if (!(k in DEFAULTS.scHub)) console.warn('warning: unknown setting "scHub.' + k + '" in ' + cfgPath);
+  }
   for (const k of Object.keys(j)) if (!(k in DEFAULTS)) console.warn('warning: unknown setting "' + k + '" in ' + cfgPath);
 } else if (!args.config) {
   try { fs.writeFileSync(cfgPath, JSON.stringify(DEFAULTS, null, 2) + '\n'); say('wrote default settings to ' + cfgPath); } catch (e) { /* read-only folder: run with defaults */ }
@@ -85,13 +114,53 @@ if (!Array.isArray(cfg.allowedHosts)) fatal('allowedHosts must be a list of host
 cfg.allowedHosts = cfg.allowedHosts.map(h => String(h).trim().toLowerCase()).filter(Boolean);
 if (args.state) cfg.stateFile = args.state;
 if (args.verbose) cfg.verbose = true;
+cfg.scHub = Object.assign({}, cfg.scHub);
+if (args['sc-hub']) cfg.scHub.enabled = true;
+if (args['sc-port']) cfg.scHub.port = Number(args['sc-port']);
 const forceNetwork = args.network !== undefined;
 if (forceNetwork) cfg.network = Number(args.network);
 const isPort = (n, lo) => Number.isInteger(n) && n >= lo && n <= 65535;
 if (!isPort(cfg.udpPort, 1)) fatal('udpPort must be 1-65535');
 if (!isPort(cfg.httpPort, 0)) fatal('httpPort must be 0-65535');
 if (!Number.isInteger(Number(cfg.network)) || cfg.network < 1 || cfg.network > 65534) fatal('network must be 1-65534');
+if (!isPort(cfg.scHub.port, 1)) fatal('scHub.port must be 1-65535');
+if (!(Number(cfg.scHub.heartbeatTimeout) >= 10)) fatal('scHub.heartbeatTimeout must be at least 10 seconds');
 const statePath = rel(cfg.stateFile);
+
+// ------------------------------------------------------------------ BACnet/SC: certificate commands (run and exit)
+const scModule = { exports: {} }; new Function('module', 'require', A.sc)(scModule, require);
+const SC = scModule.exports;
+if (args['sc-make-certs'] || args['sc-sign-csr'] || args['sc-make-node']) {
+  const dir = rel(cfg.scHub.certDir);
+  try {
+    const ca = SC.certs.loadOrMakeCa(dir);
+    say((ca.created ? 'created lab CA ' : 'using lab CA ') + path.join(dir, 'ca.crt') + ' (' + ca.cert.subject.replace(/\n/g, ', ') + ')');
+    if (args['sc-make-certs']) {
+      const hubKey = rel(cfg.scHub.keyFile), hubCrt = rel(cfg.scHub.certFile);
+      if (fs.existsSync(hubCrt) && fs.existsSync(hubKey)) say('hub certificate ' + hubCrt + ' already exists - delete it (and ' + path.basename(hubKey) + ') to make a new one');
+      else {
+        const names = SC.certs.localNames().concat(args['sc-names'] ? args['sc-names'].split(',').map(x => x.trim()).filter(Boolean) : []);
+        SC.certs.makeOperational(dir, ca, 'hub', 'BACnet-Sim hub ' + require('os').hostname(), [...new Set(names)]);
+        if (path.join(dir, 'hub.crt') !== hubCrt) { fs.copyFileSync(path.join(dir, 'hub.crt'), hubCrt); fs.copyFileSync(path.join(dir, 'hub.key'), hubKey); }
+        say('created hub certificate ' + hubCrt + ' for ' + [...new Set(names)].join(', '));
+      }
+    }
+    if (args['sc-make-node']) {
+      const n = String(args['sc-make-node']).replace(/[^A-Za-z0-9._-]/g, '_');
+      SC.certs.makeOperational(dir, ca, n, n, []);
+      say('created ' + path.join(dir, n + '.crt') + ' and ' + n + '.key (PEM), ' + n + '.cer (DER)');
+    }
+    if (args['sc-sign-csr']) {
+      const f = rel(args['sc-sign-csr']); if (!fs.existsSync(f)) fatal('no such file: ' + f);
+      const d = SC.certs.signCsr(fs.readFileSync(f), ca);
+      const base = f.replace(/\.(csr|req|pem|der)$/i, '');
+      fs.writeFileSync(base + '.crt', SC.certs.pem('CERTIFICATE', d)); fs.writeFileSync(base + '.cer', d);
+      say('signed ' + f + ' -> ' + base + '.crt (PEM) and ' + base + '.cer (DER): ' + new crypto.X509Certificate(d).subject.replace(/\n/g, ', '));
+    }
+    say('import ' + path.join(dir, 'ca.cer') + ' as a trusted root on the other BACnet/SC devices');
+  } catch (e) { fatal('certificate tool: ' + e.message); }
+  process.exit(0);
+}
 
 // ------------------------------------------------------------------ engine host
 const codecModule = { exports: {} }; new Function('module', A.codec)(codecModule);
@@ -112,7 +181,8 @@ function writeState(json) {
 const jsonOut = v => JSON.stringify(v, (k, x) => (k[0] === '_' ? undefined : x));   // hide engine-internal "_" fields
 function run(msg) {
   const out = engine(msg, ctx, nodeShim, B, EDE);
-  if (sock) for (const m of out[0]) {                                              // out 1: UDP datagrams
+  if (sock) for (const m of out[0]) {                                              // out 1: UDP datagrams (and BACnet/SC NPDUs)
+    if (m.sc !== undefined) { if (hub) hub.sendNpdu(m.sc, m.payload); continue; }
     const ip = m.ip === '255.255.255.255' ? cfg.broadcastAddress : m.ip;
     sock.send(m.payload, m.port, ip, err => { if (err) console.error(stamp(), 'UDP send to ' + ip + ':' + m.port + ' failed: ' + err.message); });
   }
@@ -145,8 +215,34 @@ sock.on('error', e => {
 sock.on('message', (buf, r) => { try { run({ payload: buf, ip: r.address, port: r.port }); } catch (e) { console.error(stamp(), 'dropped datagram from ' + r.address + ': ' + e.message); } });
 sock.on('listening', () => {
   try { sock.setBroadcast(true); } catch (e) { console.error(stamp(), 'cannot enable broadcast: ' + e.message); }
-  startHttp();
+  startSc().then(startHttp);
 });
+
+// ------------------------------------------------------------------ BACnet/SC hub
+let hub = null;
+function scIdentity() {
+  const h = cfg.scHub, idFile = statePath.replace(/(\.json)?$/i, '') + '-sc-identity.json';
+  let id = {}; try { id = JSON.parse(fs.readFileSync(idFile, 'utf8')); } catch (e) { /* first run */ }
+  if (h.vmac && !SC.parseVmac(h.vmac)) fatal('scHub.vmac must be 12 hex digits (not the broadcast address), e.g. "0A1B2C3D4E5F"');
+  if (h.uuid && !SC.parseUuid(h.uuid)) fatal('scHub.uuid must be a UUID, e.g. "123e4567-e89b-12d3-a456-426614174000"');
+  const vmac = SC.parseVmac(h.vmac) || SC.parseVmac(id.vmac) || SC.randomVmac();
+  const uuid = SC.parseUuid(h.uuid) || SC.parseUuid(id.uuid) || SC.parseUuid(crypto.randomUUID());
+  const keep = { vmac: SC.vmacStr(vmac), uuid: SC.uuidStr(uuid) };
+  if (keep.vmac !== id.vmac || keep.uuid !== id.uuid) { try { fs.writeFileSync(idFile, JSON.stringify(keep, null, 2) + '\n'); } catch (e) { console.error(stamp(), 'cannot write ' + idFile + ': ' + e.message + ' (the hub VMAC/UUID will change on restart)'); } }
+  return { vmac, uuid };
+}
+function startSc() {
+  const h = cfg.scHub; if (!h.enabled) return Promise.resolve();
+  const files = { certFile: rel(h.certFile), keyFile: rel(h.keyFile), caFile: rel(h.caFile) };
+  for (const [k, f] of Object.entries(files)) if (!fs.existsSync(f)) fatal('BACnet/SC hub: ' + k + ' ' + f + ' not found.\nCreate lab certificates with:  bacnet-sim --sc-make-certs   (or set scHub.' + k + ' to your own PEM file)');
+  const { vmac, uuid } = scIdentity();
+  hub = new SC.Hub({ port: h.port, bind: h.bind, cert: fs.readFileSync(files.certFile), key: fs.readFileSync(files.keyFile), ca: fs.readFileSync(files.caFile), passphrase: h.keyPassphrase,
+    verifyPeers: h.verifyPeers !== false, heartbeat: Number(h.heartbeatTimeout), maxConnections: Number(h.maxConnections) || 64, vmac, uuid }, {
+    npdu: (from, npdu, bcast) => { try { run({ payload: npdu, ip: 'SC', port: from, bcast }); } catch (e) { console.error(stamp(), 'dropped SC message from ' + from + ': ' + e.message); } },
+    log: (dir, svc, src, dst, info) => { try { run({ topic: 'log', dir, svc, src, dst, info }); } catch (e) { /* ignore */ } if (!cfg.verbose && /Connect|Disconnect|SC-Connection/.test(svc)) say('BACnet/SC ' + src + ' ' + info); }
+  });
+  return hub.start().then(() => { run({ topic: 'sc', enabled: true }); }, e => fatal('BACnet/SC hub cannot start on port ' + h.port + ': ' + (e.code === 'EADDRINUSE' ? 'the port is already in use (scHub.port / --sc-port)' : e.message)));
+}
 sock.bind(cfg.udpPort, cfg.bindAddress);
 
 // ------------------------------------------------------------------ HTTP (web UI + admin API)
@@ -166,6 +262,7 @@ function startHttp() {
     if (p === '/bacnet-sim') return req.method === 'GET' ? send(200, A.ui, 'text/html; charset=utf-8') : send(405, 'method not allowed');
     if (p === '/bacnet-sim/sim') return req.method === 'GET' ? send(200, A.simPage, 'text/html; charset=utf-8') : send(405, 'method not allowed');
     if (p === '/bacnet-sim/import') return req.method === 'GET' ? send(200, A.importPage, 'text/html; charset=utf-8') : send(405, 'method not allowed');
+    if (p === '/bacnet-sim/api/sc') return req.method === 'GET' ? send(200, JSON.stringify(hub ? hub.status() : { enabled: false }), 'application/json') : send(405, 'method not allowed');
     const m = p.match(/^\/bacnet-sim\/api\/([A-Za-z0-9-]+)$/);
     if (!m) return send(404, 'not found');
     const call = payload => { try { run({ req: { method: req.method, params: { cmd: m[1] }, query: Object.fromEntries(u.searchParams) }, res: {}, payload, _http: res }); } catch (e) { send(500, JSON.stringify({ error: e.message }), 'application/json'); } };
@@ -198,6 +295,7 @@ function ready() {
   say('BACnet/IP virtual router + BBMD simulator ' + VERSION + ' ready');
   say('  BACnet/IP    UDP ' + cfg.bindAddress + ':' + cfg.udpPort + '   (broadcasts via ' + cfg.broadcastAddress + ')');
   say('  Virtual net  ' + S.cfg.network + ' with ' + S.devices.length + ' devices: ' + S.devices.map(d => d.inst + ' (MAC ' + d.mac + ')').join(', '));
+  if (hub) { const st = hub.status(); say('  BACnet/SC    hub wss://' + (cfg.scHub.bind === '0.0.0.0' ? require('os').hostname() : cfg.scHub.bind) + ':' + st.port + '   VMAC ' + st.vmac + '   UUID ' + st.uuid + (st.verifyPeers ? '' : '   (peer certificates NOT verified)')); }
   say('  Web UI       ' + (cfg.httpPort ? 'http://' + (cfg.httpBind === '0.0.0.0' ? 'localhost' : cfg.httpBind) + ':' + cfg.httpPort + '/bacnet-sim' : 'disabled'));
   say('  State file   ' + statePath);
   say('Press Ctrl+C to stop (state is saved on exit).');
@@ -211,7 +309,7 @@ function shutdown(sig) {
   if (closing) return; closing = true;
   say('stopping' + (sig ? ' (' + sig + ')' : '') + ' ...');
   try { store.S.tickN = 29; store.S.dirty = true; run({ topic: 'tick' }); } catch (e) { /* best effort save */ }   // the engine saves on its 30th tick
-  try { if (server) server.close(); sock.close(); } catch (e) { /* ignore */ }
+  try { if (server) server.close(); sock.close(); if (hub) hub.stop(); } catch (e) { /* ignore */ }
   setTimeout(() => process.exit(0), 100);
 }
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) { try { process.on(s, () => shutdown(s)); } catch (e) { /* signal not available on this OS */ } }

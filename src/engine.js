@@ -9,6 +9,7 @@
 //   'tick'         : 1 s inject - runs simulation, COV scan, retries, autosave
 //   'load'         : persisted state JSON string from file-in
 //   'load-default' : state file missing -> build default devices
+//   'sc' / 'log'   : standalone only - BACnet/SC hub on/off, log entry from the host (SC NPDUs arrive as ip 'SC', port = VMAC hex)
 //   HTTP           : msg.req / msg.res from http-in nodes
 // (the codec `B` is prepended to this file by build-flow.js)
 // ============================================================================
@@ -40,8 +41,15 @@ function log(dir, svc, src, dst, info) {
   S.log.push({ ts: new Date().toISOString(), dir, svc, src, dst, info });
   if (S.log.length > 500) S.log.shift();
 }
+// BACnet/SC peers (standalone hub mode) use ip 'SC' and port = the node's VMAC as 12 hex digits ('FFFFFFFFFFFF' = SC broadcast);
+// they are sent as {payload: NPDU, sc: vmac}. UDP broadcasts are copied to the SC network while the hub is running (S.scOn).
+const SCB = 'FFFFFFFFFFFF';
 function tx(label, buf, ip, port, svc, info) {
-  out[0].push({ payload: buf, ip, port });
+  if (ip === 'SC') out[0].push({ payload: buf.slice(4), sc: port });
+  else {
+    out[0].push({ payload: buf, ip, port });
+    if (S.scOn && ip === '255.255.255.255') out[0].push({ payload: buf.slice(4), sc: SCB });
+  }
   S.stats.tx++;
   log('TX', svc, label, ip + ':' + port, info || '');
 }
@@ -909,14 +917,17 @@ function announceRouter() {
 // ------------------------------------------------------------- UDP receive: BVLC -> router -> virtual device
 function rx(msg) {
   S.stats.rx++;
-  const f = B.parseFrame(msg.payload);
+  const sc = msg.ip === 'SC';                                // BACnet/SC: payload is a bare NPDU from node msg.port (VMAC hex), msg.bcast for SC broadcasts
+  const f = B.parseFrame(sc ? B.bvlc(msg.bcast ? 0x0B : 0x0A, msg.payload) : msg.payload);
   if (!f) return;
   const from = { ip: msg.ip, port: msg.port }, net = S.cfg.network;
-  if (f.fn === 0x05 || f.fn === 0x06 || f.fn === 0x08) return bvlcMgmt(msg, f);
-  if (f.fn === 0x09 && !findFd(from)) { sendRaw(PORT, B.bvlcResult(0x0060), from.ip, from.port, 'BVLC-Result', 'Distribute-Broadcast NAK: ' + from.ip + ':' + from.port + ' not registered'); return; }
-  if (f.npduRaw) {                                           // BBMD behaviour: relay broadcasts to the foreign devices
-    if (f.fn === 0x0B) fwdToFds(f.npduRaw, from, null);
-    if (f.fn === 0x09) fwdToFds(f.npduRaw, from, from);
+  if (!sc) {
+    if (f.fn === 0x05 || f.fn === 0x06 || f.fn === 0x08) return bvlcMgmt(msg, f);
+    if (f.fn === 0x09 && !findFd(from)) { sendRaw(PORT, B.bvlcResult(0x0060), from.ip, from.port, 'BVLC-Result', 'Distribute-Broadcast NAK: ' + from.ip + ':' + from.port + ' not registered'); return; }
+    if (f.npduRaw) {                                         // BBMD behaviour: relay broadcasts to the foreign devices
+      if (f.fn === 0x0B) fwdToFds(f.npduRaw, from, null);
+      if (f.fn === 0x09) fwdToFds(f.npduRaw, from, from);
+    }
   }
   if (f.snet === net) return;                                // claims to come from our own virtual network (e.g. our own broadcast looped back)
   const src = f.orig || from;
@@ -1656,6 +1667,8 @@ try {
   if (msg.req && msg.res) api(msg);
   else if (msg.topic === 'tick') tick();
   else if (msg.topic === 'load' || msg.topic === 'load-default') load(msg);
+  else if (msg.topic === 'sc') S.scOn = !!msg.enabled;       // standalone host: BACnet/SC hub running
+  else if (msg.topic === 'log') log(msg.dir || 'SYS', msg.svc, msg.src || '', msg.dst || '', msg.info || '');
   else if (Buffer.isBuffer(msg.payload) && msg.ip) rx(msg);
 } catch (e) { S.stats.errors++; node.warn(e.stack || e.message); }
 node.status({ fill: 'green', shape: 'dot', text: 'dev:' + S.devices.length + ' rx:' + S.stats.rx + ' tx:' + S.stats.tx + ' cov:' + S.subs.length });
