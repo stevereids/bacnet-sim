@@ -146,7 +146,7 @@ class WsConn {
 }
 
 // ------------------------------------------------------------------ hub function (AB.5.3) with the local node attached
-// opts: { port, bind, cert, key, ca, passphrase, verifyPeers, vmac:Buffer, uuid:Buffer, heartbeat (s), maxConnections, maxBvlc, maxNpdu }
+// opts: { port, bind, cert + key | pfx, ca, passphrase, verifyPeers, vmac:Buffer, uuid:Buffer, heartbeat (s), maxConnections, maxBvlc, maxNpdu }
 // cb:   { npdu(fromVmacHex, npdu, isBroadcast), log(dir, svc, src, dst, info) }
 class Hub {
   constructor(opts, cb) {
@@ -163,7 +163,8 @@ class Hub {
   }
   start() {
     return new Promise((resolve, reject) => {
-      const tlsOpts = { cert: this.o.cert, key: this.o.key, passphrase: this.o.passphrase || undefined, ca: this.o.ca, minVersion: 'TLSv1.3', requestCert: true, rejectUnauthorized: !!this.o.verifyPeers };
+      const tlsOpts = Object.assign(this.o.pfx ? { pfx: this.o.pfx } : { cert: this.o.cert, key: this.o.key },
+        { passphrase: this.o.passphrase || undefined, ca: this.o.ca, minVersion: 'TLSv1.3', requestCert: true, rejectUnauthorized: !!this.o.verifyPeers });
       let srv;
       try { srv = https.createServer(tlsOpts, (req, res) => { res.writeHead(426, { 'content-type': 'text/plain', upgrade: 'websocket', 'sec-websocket-protocol': HUB_PROTOCOL }); res.end('BACnet/SC hub: connect with a WebSocket using sub-protocol ' + HUB_PROTOCOL + '\n'); }); }
       catch (e) { return reject(new Error('TLS setup failed: ' + e.message)); }

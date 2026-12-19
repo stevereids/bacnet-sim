@@ -54,6 +54,36 @@ The web page (`/bacnet-sim`) gains a **BACnet/SC hub** panel listing connected n
 and recent refused connections, with the reason, for example *TLS handshake failed: certificate verify failed*.
 Connections and disconnections also appear in the protocol log. `GET /bacnet-sim/api/sc` returns the same data as JSON.
 
+## Using your own CA (e.g. Active Directory Certificate Services)
+
+If your BACnet/SC devices already use certificates from your organisation's CA, the hub can use one too, and you do not need the lab CA.
+
+1. On the simulator PC, request a certificate from the CA (`certlm.msc` > Personal > *Request New Certificate*). Use a template with
+   **Server Authentication** (the *Computer* template has Server and Client Authentication), whose subject or SAN contains the name the
+   nodes will use in the hub URI (normally the PC's FQDN), and which **allows the private key to be exported**.
+2. Export it **with the private key** as a `.pfx` (choose *AES256-SHA256* encryption and *Include all certificates in the certification
+   path* if offered).
+3. Export the CA's certificate (*DER* or *Base-64 encoded X.509 .CER*). With a two-tier PKI, give the root and issuing CA certificates
+   together in one Base-64 file.
+4. Point the hub at them (forward slashes work in Windows paths):
+
+   ```json
+   "scHub": {
+     "enabled": true,
+     "port": 4443,
+     "pfxFile": "C:/bacnet-sim/certs/simulator.pfx",
+     "keyPassphrase": "the export password",
+     "caFile": "C:/bacnet-sim/certs/corp-root-ca.cer"
+   }
+   ```
+
+   `pfxFile` replaces `certFile` and `keyFile`. The certificates in the `.pfx` are sent to nodes as the chain.
+5. Nodes use `wss://<simulator FQDN>:4443`, with the name that appears in the certificate. Nodes with certificates from the same CA,
+   such as Desigo CC, need nothing new imported.
+
+The program explains a `.pfx` it cannot use: a wrong password, no private key inside, or old RC2 encryption (export it again with
+AES256-SHA256 or TripleDES-SHA1). The hub verifies that a node's certificate chains to `caFile`; it does not check revocation lists.
+
 ## Desigo CC
 
 Desigo CC's help topic *Creating and Importing Certificates for BACnet/SC* describes the general workflow: Desigo CC makes a
@@ -82,8 +112,9 @@ If the connection is refused, check the hub panel on the simulator's web page. A
 | `bind` | 0.0.0.0 | Local address to listen on. |
 | `certDir` | sc-certs | Folder used by `--sc-make-certs`, `--sc-make-node` and `--sc-sign-csr` (CA files). |
 | `certFile`, `keyFile` | sc-certs/hub.crt, sc-certs/hub.key | The hub's operational certificate and private key (PEM). You can use certificates from your own CA instead of the lab CA. |
-| `keyPassphrase` | "" | Passphrase if the key file is encrypted. |
-| `caFile` | sc-certs/ca.crt | Issuer certificate(s) the hub trusts for connecting nodes (PEM; several can be concatenated). |
+| `pfxFile` | "" | A PKCS#12 file (`.pfx` / `.p12`) with the certificate, its private key and optionally the chain, e.g. exported from Windows. When set, `certFile` and `keyFile` are not used. |
+| `keyPassphrase` | "" | Password of the `.pfx`, or passphrase of an encrypted key file. |
+| `caFile` | sc-certs/ca.crt | Issuer certificate(s) the hub trusts for connecting nodes: PEM (several can be concatenated) or a single DER `.cer`. |
 | `verifyPeers` | true | `false` accepts nodes without a valid certificate (troubleshooting only). |
 | `heartbeatTimeout` | 300 | Seconds. A node that sends nothing for twice this long is disconnected (nodes send Heartbeat-Requests). |
 | `maxConnections` | 64 | Maximum number of simultaneous node connections. |

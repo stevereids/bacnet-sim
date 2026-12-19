@@ -198,6 +198,28 @@ const rp = (inv, oid, pid) => B.apdu.confirmedReq(inv, 12, Buffer.concat([E.objI
   const id1 = JSON.parse(fs.readFileSync(path.join(dir, 'bacnet-sim-state-sc-identity.json'), 'utf8'));
   srv = await start(); const s3 = await getJson('/bacnet-sim/api/sc'); await stop(srv);
   assert.strictEqual(s3.vmac, id1.vmac); assert.strictEqual(s3.uuid, id1.uuid); ok('hub VMAC and Device UUID kept across restarts');
+  // PKCS#12 (.pfx) certificate + DER CA file, as exported from Windows / AD CS (needs the openssl command to build the test files)
+  const certs = path.join(dir, 'sc-certs'), ossl = a => cp.spawnSync('openssl', a, { cwd: certs, encoding: 'utf8' });
+  if (ossl(['version']).status === 0) {
+    assert.strictEqual(ossl(['pkcs12', '-export', '-in', 'hub.crt', '-inkey', 'hub.key', '-certfile', 'ca.crt', '-out', 'hub.pfx', '-passout', 'pass:s3cret']).status, 0);
+    assert.strictEqual(ossl(['pkcs12', '-export', '-nokeys', '-in', 'hub.crt', '-out', 'nokey.pfx', '-passout', 'pass:s3cret']).status, 0);
+    const legacyOk = ossl(['pkcs12', '-export', '-legacy', '-in', 'hub.crt', '-inkey', 'hub.key', '-out', 'old.pfx', '-passout', 'pass:s3cret']).status === 0;
+    const base = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+    const withPfx = (pfx, pw) => fs.writeFileSync(cfgFile, JSON.stringify(Object.assign({}, base, { scHub: Object.assign({}, base.scHub, { pfxFile: 'sc-certs/' + pfx, keyPassphrase: pw, caFile: 'sc-certs/ca.cer', certFile: 'missing.crt', keyFile: 'missing.key' }) })));
+    withPfx('hub.pfx', 's3cret');
+    srv = await start();
+    try {
+      const p = await node('node-b'); const m = await p.connect(); assert.strictEqual(m.fn, SC.FN.CONNECT_ACCEPT);
+      const chain = p.sock.getPeerCertificate(true); assert.ok(/BACnet-Sim hub/.test(chain.subject.CN) && /lab CA/.test(chain.issuerCertificate.subject.CN));
+      p.end();
+    } finally { await stop(srv); }
+    ok('pfxFile + keyPassphrase (certificate, key and chain in one .pfx) with a DER caFile: node connects');
+    withPfx('hub.pfx', 'wrong'); r = runSync([]); assert.notStrictEqual(r.status, 0); assert.ok(/wrong password/.test(r.stderr), r.stderr);
+    withPfx('nokey.pfx', 's3cret'); r = runSync([]); assert.ok(/contains no private key/.test(r.stderr), r.stderr);
+    if (legacyOk) { withPfx('old.pfx', 's3cret'); r = runSync([]); assert.ok(/RC2/.test(r.stderr), r.stderr); }
+    fs.writeFileSync(cfgFile, JSON.stringify(base));
+    ok('pfxFile errors explained: wrong password, no private key' + (legacyOk ? ', old RC2 encryption' : ''));
+  } else console.log('skip - pfxFile tests (no openssl command)');
   // missing certificate files: clear message
   fs.renameSync(path.join(dir, 'sc-certs', 'hub.key'), path.join(dir, 'sc-certs', 'hub.key.bak'));
   r = runSync([]); assert.notStrictEqual(r.status, 0); assert.ok(/keyFile .* not found[\s\S]*--sc-make-certs/.test(r.stderr), r.stderr);

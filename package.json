@@ -1,6 +1,6 @@
 {
   "name": "bacnet-sim",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "BACnet/IP virtual router + BBMD device simulator with optional BACnet/SC hub: standalone Windows exe or Node-RED flow",
   "scripts": {

@@ -7,7 +7,7 @@
 // Zero npm dependencies - only Node built-ins - so it bundles into one .exe.
 // ============================================================================
 const fs = require('fs'), path = require('path'), http = require('http'), dgram = require('dgram'), crypto = require('crypto');
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 let isSea = false; try { isSea = require('node:sea').isSea(); } catch (e) { /* older Node or not a single-executable app */ }
 
 // Assets are embedded by build.js (__ASSETS__); when run from source they are read from this folder.
@@ -34,8 +34,9 @@ const DEFAULTS = {
     certDir: 'sc-certs',              // where --sc-make-certs writes the lab CA and certificates
     certFile: 'sc-certs/hub.crt',     // hub operational certificate (PEM, may include the chain)
     keyFile: 'sc-certs/hub.key',      // its private key (PEM)
-    keyPassphrase: '',
-    caFile: 'sc-certs/ca.crt',        // issuer certificate(s) trusted for connecting nodes (PEM; several may be concatenated)
+    pfxFile: '',                      // PKCS#12 (.pfx/.p12, e.g. exported from Windows / AD CS) with certificate + key (+ chain); used instead of certFile/keyFile
+    keyPassphrase: '',                // password of an encrypted key file or of the .pfx
+    caFile: 'sc-certs/ca.crt',        // issuer certificate(s) trusted for connecting nodes (PEM, several may be concatenated, or one DER .cer)
     verifyPeers: true,                // false = accept nodes without a valid certificate (troubleshooting only)
     heartbeatTimeout: 300,            // s; a node silent for twice this long is disconnected
     maxConnections: 64,
@@ -231,13 +232,33 @@ function scIdentity() {
   if (keep.vmac !== id.vmac || keep.uuid !== id.uuid) { try { fs.writeFileSync(idFile, JSON.stringify(keep, null, 2) + '\n'); } catch (e) { console.error(stamp(), 'cannot write ' + idFile + ': ' + e.message + ' (the hub VMAC/UUID will change on restart)'); } }
   return { vmac, uuid };
 }
+// trusted CA file: PEM (one or more certificates) or a single DER certificate (a Windows "DER encoded binary X.509 (.CER)" export)
+function scCaPem(buf) {
+  const t = buf.toString('latin1');
+  if (/-----BEGIN CERTIFICATE-----/.test(t)) return buf;
+  let c; try { c = new crypto.X509Certificate(buf); } catch (e) { throw new Error('not a PEM or DER certificate'); }
+  return Buffer.from(SC.certs.pem('CERTIFICATE', c.raw));
+}
 function startSc() {
   const h = cfg.scHub; if (!h.enabled) return Promise.resolve();
-  const files = { certFile: rel(h.certFile), keyFile: rel(h.keyFile), caFile: rel(h.caFile) };
-  for (const [k, f] of Object.entries(files)) if (!fs.existsSync(f)) fatal('BACnet/SC hub: ' + k + ' ' + f + ' not found.\nCreate lab certificates with:  bacnet-sim --sc-make-certs   (or set scHub.' + k + ' to your own PEM file)');
+  const files = h.pfxFile ? { pfxFile: rel(h.pfxFile), caFile: rel(h.caFile) } : { certFile: rel(h.certFile), keyFile: rel(h.keyFile), caFile: rel(h.caFile) };
+  for (const [k, f] of Object.entries(files)) if (!fs.existsSync(f)) fatal('BACnet/SC hub: ' + k + ' ' + f + ' not found.\n' + (k === 'pfxFile' ? 'Check scHub.pfxFile in ' + cfgPath : 'Create lab certificates with:  bacnet-sim --sc-make-certs   (or set scHub.' + k + ' to your own file)'));
+  let ca, creds;
+  try { ca = scCaPem(fs.readFileSync(files.caFile)); } catch (e) { fatal('BACnet/SC hub: caFile ' + files.caFile + ': ' + e.message); }
+  if (h.pfxFile) {
+    creds = { pfx: fs.readFileSync(files.pfxFile) };
+    try { require('tls').createSecureContext({ pfx: creds.pfx, passphrase: h.keyPassphrase || undefined }); }
+    catch (e) {
+      const why = /mac verify/i.test(e.message) ? 'wrong password - set scHub.keyPassphrase to the password given when the .pfx was exported'
+        : /unsupported/i.test(e.message) ? 'it uses old RC2/40-bit encryption that this program cannot read - export it again choosing "AES256-SHA256" (or TripleDES-SHA1) encryption, or convert it: openssl pkcs12 -in old.pfx -legacy -out tmp.pem, then openssl pkcs12 -export -in tmp.pem -out new.pfx'
+        : /private key/i.test(e.message) ? 'it contains no private key - export the certificate again choosing "Yes, export the private key" (the certificate template must allow exporting the key)'
+        : e.message;
+      fatal('BACnet/SC hub: cannot read pfxFile ' + files.pfxFile + ': ' + why);
+    }
+  } else creds = { cert: fs.readFileSync(files.certFile), key: fs.readFileSync(files.keyFile) };
   const { vmac, uuid } = scIdentity();
-  hub = new SC.Hub({ port: h.port, bind: h.bind, cert: fs.readFileSync(files.certFile), key: fs.readFileSync(files.keyFile), ca: fs.readFileSync(files.caFile), passphrase: h.keyPassphrase,
-    verifyPeers: h.verifyPeers !== false, heartbeat: Number(h.heartbeatTimeout), maxConnections: Number(h.maxConnections) || 64, vmac, uuid }, {
+  hub = new SC.Hub(Object.assign(creds, { port: h.port, bind: h.bind, ca, passphrase: h.keyPassphrase,
+    verifyPeers: h.verifyPeers !== false, heartbeat: Number(h.heartbeatTimeout), maxConnections: Number(h.maxConnections) || 64, vmac, uuid }), {
     npdu: (from, npdu, bcast) => { try { run({ payload: npdu, ip: 'SC', port: from, bcast }); } catch (e) { console.error(stamp(), 'dropped SC message from ' + from + ': ' + e.message); } },
     log: (dir, svc, src, dst, info) => { try { run({ topic: 'log', dir, svc, src, dst, info }); } catch (e) { /* ignore */ } if (!cfg.verbose && /Connect|Disconnect|SC-Connection/.test(svc)) say('BACnet/SC ' + src + ' ' + info); }
   });
