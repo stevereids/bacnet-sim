@@ -60,7 +60,7 @@ function node(name, { vmac, uuid, cert = true, proto = SC.HUB_PROTOCOL } = {}) {
       }
     });
     s.on('error', e => { me.error = e; if (!upgraded) resolve(me); });
-    s.on('close', () => { me.closed = true; });
+    s.on('close', () => { me.closed = true; resolve(me); });
     me.sock = s;
     me.raw = b => s.write(wsFrame(2, b));
     me.send = (fn, o = {}) => { const id = o.id !== undefined ? o.id : me.id++; me.raw(SC.encode(fn, id, o)); return id; };
@@ -178,8 +178,26 @@ const rp = (inv, oid, pid) => B.apdu.confirmedReq(inv, 12, Buffer.concat([E.objI
     assert.ok(x.error || x.closed || x.httpStatus, 'connection without a certificate must fail');
     const y = await node('node-b', { proto: 'dc.bsc.bacnet.org' }); assert.ok(/^HTTP\/1\.1 400/.test(y.httpStatus));
     await sleep(100); const s2 = await getJson('/bacnet-sim/api/sc');
-    assert.ok(s2.recentFailures.some(f => /TLS handshake failed/.test(f.error)) && s2.recentFailures.some(f => /direct connections/.test(f.error)));
+    assert.ok(s2.recentFailures.some(f => /sent no certificate/.test(f.error)) && s2.recentFailures.some(f => /direct connections/.test(f.error)));
     ok('refused: TLS client without a certificate, direct-connect sub-protocol');
+
+    // handshake diagnostics: what the refused-connection list says for typical node-side certificate problems
+    const otherCa = SC.certs.loadOrMakeCa(path.join(dir, 'other-ca'));
+    const probe = o => new Promise(res => { const s = tls.connect(Object.assign({ host: '127.0.0.1', port: SCPORT, cert: fs.readFileSync(path.join(dir, 'sc-certs', 'node-b.crt')), key: fs.readFileSync(path.join(dir, 'sc-certs', 'node-b.key')) }, o), () => setTimeout(() => s.destroy(), 600)); s.on('error', e => res(e.code)); s.on('close', () => res('closed')); });
+    const lastFailure = async () => { await sleep(250); return (await getJson('/bacnet-sim/api/sc')).recentFailures[0]; };
+    assert.ok(/CERT|SIGNATURE/.test(await probe({ ca: otherCa.cert.toString(), servername: 'localhost' })));
+    let f = await lastFailure();
+    assert.ok(/after receiving the hub certificate/.test(f.error) && /does not accept the hub certificate/.test(f.hint) && /TLS 1\.3/.test(f.offered) && /"localhost"/.test(f.offered), JSON.stringify(f));
+    await probe({ ca: fs.readFileSync(path.join(dir, 'sc-certs', 'ca.crt')), servername: 'wrong.example' }); f = await lastFailure();
+    assert.ok(/connects to "wrong\.example" but the hub certificate is only for .*localhost/.test(f.hint), JSON.stringify(f));
+    await probe({ maxVersion: 'TLSv1.2', ca: fs.readFileSync(path.join(dir, 'sc-certs', 'ca.crt')) }); f = await lastFailure();
+    assert.ok(/offered only TLS 1\.2/.test(f.error), JSON.stringify(f));
+    await new Promise(res => { const s = require('net').connect(SCPORT, '127.0.0.1', () => s.end('GET / HTTP/1.1\r\n\r\n')); s.on('close', res); }); f = await lastFailure();
+    assert.ok(/did not start TLS/.test(f.error) && /ws:\/\//.test(f.hint), JSON.stringify(f));
+    const stranger = SC.certs.makeOperational(path.join(dir, 'other-ca'), otherCa, 'stranger', 'stranger', []);
+    await probe({ ca: fs.readFileSync(path.join(dir, 'sc-certs', 'ca.crt')), servername: 'localhost', cert: fs.readFileSync(path.join(dir, 'other-ca', 'stranger.crt')), key: fs.readFileSync(path.join(dir, 'other-ca', 'stranger.key')) }); f = await lastFailure();
+    assert.ok(/"stranger" rejected/.test(f.error) && /not in caFile/.test(f.hint), JSON.stringify(f)); assert.ok(stranger);
+    ok('refused-connection diagnostics: untrusted hub certificate, name mismatch (SNI), TLS 1.2 only, plain ws://, node certificate from an unknown CA');
 
     // disconnect
     id = b.send(SC.FN.DISCONNECT_REQ); m = await b.wait(q => q.id === id); assert.strictEqual(m.fn, SC.FN.DISCONNECT_ACK);

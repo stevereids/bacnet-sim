@@ -7,7 +7,7 @@
 // Zero npm dependencies - only Node built-ins - so it bundles into one .exe.
 // ============================================================================
 const fs = require('fs'), path = require('path'), http = require('http'), dgram = require('dgram'), crypto = require('crypto');
-const VERSION = '1.2.1';
+const VERSION = '1.2.2';
 let isSea = false; try { isSea = require('node:sea').isSea(); } catch (e) { /* older Node or not a single-executable app */ }
 
 // Assets are embedded by build.js (__ASSETS__); when run from source they are read from this folder.
@@ -40,6 +40,7 @@ const DEFAULTS = {
     verifyPeers: true,                // false = accept nodes without a valid certificate (troubleshooting only)
     heartbeatTimeout: 300,            // s; a node silent for twice this long is disconnected
     maxConnections: 64,
+    traceTls: false,                  // print every TLS handshake message to the console (deep troubleshooting)
     vmac: '',                         // hub VMAC, 12 hex digits; empty = random, kept in the identity file
     uuid: ''                          // hub Device UUID; empty = random, kept in the identity file
   }
@@ -62,6 +63,7 @@ Usage: bacnet-sim [options]
 BACnet/SC hub (see docs/bacnet-sc.md):
   --sc-hub               run the BACnet/SC hub (same as "scHub": {"enabled": true} in the settings file)
   --sc-port <n>          hub TCP port (default ${DEFAULTS.scHub.port})
+  --sc-trace             print every TLS handshake message of the hub to the console (troubleshooting)
   --sc-make-certs        create a lab CA and the hub certificate in the certDir folder, then exit
   --sc-names <list>      extra host names / IP addresses for the hub certificate (with --sc-make-certs)
   --sc-sign-csr <file>   sign a certificate request (.csr, e.g. from Desigo CC) with the lab CA, then exit
@@ -74,7 +76,7 @@ function parseArgs(argv) {                                      // tolerant: ign
     const a = argv[i]; if (!a.startsWith('--')) continue;
     const eq = a.indexOf('='), k = eq < 0 ? a.slice(2) : a.slice(2, eq);
     if (VALUE_FLAGS.includes(k)) { o[k] = eq < 0 ? argv[++i] : a.slice(eq + 1); if (o[k] === undefined) fatal('missing value for --' + k); }
-    else if (['verbose', 'help', 'version', 'sc-hub', 'sc-make-certs'].includes(k)) o[k] = true;
+    else if (['verbose', 'help', 'version', 'sc-hub', 'sc-make-certs', 'sc-trace'].includes(k)) o[k] = true;
     else fatal('unknown option --' + k + '\n\n' + HELP);
   }
   return o;
@@ -118,6 +120,7 @@ if (args.verbose) cfg.verbose = true;
 cfg.scHub = Object.assign({}, cfg.scHub);
 if (args['sc-hub']) cfg.scHub.enabled = true;
 if (args['sc-port']) cfg.scHub.port = Number(args['sc-port']);
+if (args['sc-trace']) cfg.scHub.traceTls = true;
 const forceNetwork = args.network !== undefined;
 if (forceNetwork) cfg.network = Number(args.network);
 const isPort = (n, lo) => Number.isInteger(n) && n >= lo && n <= 65535;
@@ -258,7 +261,7 @@ function startSc() {
   } else creds = { cert: fs.readFileSync(files.certFile), key: fs.readFileSync(files.keyFile) };
   const { vmac, uuid } = scIdentity();
   hub = new SC.Hub(Object.assign(creds, { port: h.port, bind: h.bind, ca, passphrase: h.keyPassphrase,
-    verifyPeers: h.verifyPeers !== false, heartbeat: Number(h.heartbeatTimeout), maxConnections: Number(h.maxConnections) || 64, vmac, uuid }), {
+    verifyPeers: h.verifyPeers !== false, traceTls: !!h.traceTls, heartbeat: Number(h.heartbeatTimeout), maxConnections: Number(h.maxConnections) || 64, vmac, uuid }), {
     npdu: (from, npdu, bcast) => { try { run({ payload: npdu, ip: 'SC', port: from, bcast }); } catch (e) { console.error(stamp(), 'dropped SC message from ' + from + ': ' + e.message); } },
     log: (dir, svc, src, dst, info) => { try { run({ topic: 'log', dir, svc, src, dst, info }); } catch (e) { /* ignore */ } if (!cfg.verbose && /Connect|Disconnect|SC-Connection/.test(svc)) say('BACnet/SC ' + src + ' ' + info); }
   });
@@ -316,7 +319,14 @@ function ready() {
   say('BACnet/IP virtual router + BBMD simulator ' + VERSION + ' ready');
   say('  BACnet/IP    UDP ' + cfg.bindAddress + ':' + cfg.udpPort + '   (broadcasts via ' + cfg.broadcastAddress + ')');
   say('  Virtual net  ' + S.cfg.network + ' with ' + S.devices.length + ' devices: ' + S.devices.map(d => d.inst + ' (MAC ' + d.mac + ')').join(', '));
-  if (hub) { const st = hub.status(); say('  BACnet/SC    hub wss://' + (cfg.scHub.bind === '0.0.0.0' ? require('os').hostname() : cfg.scHub.bind) + ':' + st.port + '   VMAC ' + st.vmac + '   UUID ' + st.uuid + (st.verifyPeers ? '' : '   (peer certificates NOT verified)')); }
+  if (hub) {
+    const st = hub.status(), c = st.certificate;
+    say('  BACnet/SC    hub wss://' + (cfg.scHub.bind === '0.0.0.0' ? require('os').hostname() : cfg.scHub.bind) + ':' + st.port + '   VMAC ' + st.vmac + '   UUID ' + st.uuid + (st.verifyPeers ? '' : '   (peer certificates NOT verified)'));
+    if (c) {
+      say('               certificate "' + c.subject + '" from "' + c.issuer + '", valid to ' + c.validTo.slice(0, 10) + ', names: ' + c.names.join(', '));
+      if (Date.parse(c.validTo) < Date.now() || Date.parse(c.validFrom) > Date.now()) console.error(stamp(), 'warning: the BACnet/SC hub certificate is not valid now (' + c.validFrom.slice(0, 10) + ' to ' + c.validTo.slice(0, 10) + ')');
+    }
+  }
   say('  Web UI       ' + (cfg.httpPort ? 'http://' + (cfg.httpBind === '0.0.0.0' ? 'localhost' : cfg.httpBind) + ':' + cfg.httpPort + '/bacnet-sim' : 'disabled'));
   say('  State file   ' + statePath);
   say('Press Ctrl+C to stop (state is saved on exit).');

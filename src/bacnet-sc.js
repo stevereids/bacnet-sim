@@ -8,7 +8,7 @@
 // Zero npm dependencies - Node built-ins only - so it bundles into the single .exe.
 // ============================================================================
 'use strict';
-const crypto = require('crypto'), https = require('https'), fs = require('fs'), path = require('path'), os = require('os');
+const crypto = require('crypto'), tls = require('tls'), net = require('net'), { Duplex } = require('stream'), fs = require('fs'), path = require('path'), os = require('os');
 
 // ------------------------------------------------------------------ constants
 const FN = { RESULT: 0x00, NPDU: 0x01, ADDR_RES: 0x02, ADDR_RES_ACK: 0x03, ADVERT: 0x04, ADVERT_SOL: 0x05, CONNECT_REQ: 0x06, CONNECT_ACCEPT: 0x07, DISCONNECT_REQ: 0x08, DISCONNECT_ACK: 0x09, HEARTBEAT_REQ: 0x0A, HEARTBEAT_ACK: 0x0B, PROPRIETARY: 0x0C };
@@ -94,13 +94,14 @@ function payloadError(m) {                                             // per-fu
 // ------------------------------------------------------------------ WebSocket (server side only, RFC 6455)
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC11B85';
 class WsConn {
-  constructor(socket, maxMsg) {
-    this.socket = socket; this.max = maxMsg; this.buf = Buffer.alloc(0); this.frag = null; this.closed = false;
+  constructor(socket, maxMsg, initial) {
+    this.socket = socket; this.max = maxMsg; this.buf = initial && initial.length ? Buffer.from(initial) : Buffer.alloc(0); this.frag = null; this.closed = false;
     this.onmessage = null; this.onclose = null;
-    socket.on('data', d => { this.buf = this.buf.length ? Buffer.concat([this.buf, d]) : d; try { this.parse(); } catch (e) { this.close(1002, e.message); } });
+    socket.on('data', d => { this.buf = this.buf.length ? Buffer.concat([this.buf, d]) : d; this.parseSafe(); });
     socket.on('close', () => this.gone());
     socket.on('error', () => this.gone());
   }
+  parseSafe() { try { this.parse(); } catch (e) { this.close(1002, e.message); } }
   gone() { if (this.closed === 'done') return; this.closed = 'done'; clearTimeout(this.killer); if (this.onclose) this.onclose(); }
   parse() {
     while (this.closed !== 'done' && this.buf.length >= 2) {
@@ -145,6 +146,94 @@ class WsConn {
   }
 }
 
+// ------------------------------------------------------------------ TLS handshake diagnostics
+const TLS_VER = { 0x0304: 'TLS 1.3', 0x0303: 'TLS 1.2', 0x0302: 'TLS 1.1', 0x0301: 'TLS 1.0' };
+const ALERTS = { 0: 'close_notify', 10: 'unexpected_message', 20: 'bad_record_mac', 40: 'handshake_failure', 42: 'bad_certificate', 43: 'unsupported_certificate', 44: 'certificate_revoked', 45: 'certificate_expired', 46: 'certificate_unknown', 47: 'illegal_parameter', 48: 'unknown_ca', 49: 'access_denied', 50: 'decode_error', 51: 'decrypt_error', 70: 'protocol_version', 71: 'insufficient_security', 80: 'internal_error', 90: 'user_canceled', 109: 'missing_extension', 112: 'unrecognized_name', 116: 'certificate_required', 120: 'no_application_protocol' };
+// follows the TLS records a client sends: counts them by type, keeps its ClientHello and any plaintext alert
+function watchTls(info, d) {
+  let b = info.pend ? Buffer.concat([info.pend, d]) : d; info.pend = null;
+  while (b.length) {
+    if (info.skip) { const n = Math.min(info.skip, b.length); info.skip -= n; b = b.slice(n); continue; }
+    if (b.length < 5) { info.pend = b; return; }
+    const type = b[0], len = b.readUInt16BE(3);
+    if (![20, 21, 22, 23].includes(type) || b[1] !== 3) { info.notTls = b.slice(0, 24).toString('latin1').replace(/[^\x20-\x7e]/g, '.'); info.done = true; return; }
+    if ((type === 22 && !info.hello) || type === 21) {                 // need the whole record
+      if (b.length < 5 + len) { if (b.length > 20000) { info.done = true; return; } info.pend = b; return; }
+      const body = b.slice(5, 5 + len);
+      if (type === 22) info.hello = parseClientHello(body) || { bad: true };
+      else if (len >= 2 && !info.alert) info.alert = { level: body[0], code: body[1], name: ALERTS[body[1]] || 'alert ' + body[1] };
+      info.recs[type] = (info.recs[type] || 0) + 1; b = b.slice(5 + len); continue;
+    }
+    info.recs[type] = (info.recs[type] || 0) + 1; info.skip = len; b = b.slice(5);
+  }
+}
+function parseClientHello(h) {
+  try {
+    if (h[0] !== 1) return null;
+    let p = 4 + 2 + 32; p += 1 + h[p]; p += 2 + h.readUInt16BE(p); p += 1 + h[p];
+    const end = p + 2 + h.readUInt16BE(p); p += 2;
+    const r = { versions: [TLS_VER[h.readUInt16BE(4)] || 'unknown'], sni: null, sigalgs: [] };
+    while (p + 4 <= end) {
+      const type = h.readUInt16BE(p), len = h.readUInt16BE(p + 2), e = h.slice(p + 4, p + 4 + len); p += 4 + len;
+      if (type === 0 && len > 5 && e[2] === 0) r.sni = e.slice(5, 5 + e.readUInt16BE(3)).toString('ascii');
+      else if (type === 43) { r.versions = []; for (let i = 1; i + 1 < e.length; i += 2) { const v = TLS_VER[e.readUInt16BE(i)]; if (v) r.versions.push(v); } }
+      else if (type === 13) for (let i = 2; i + 1 < e.length; i += 2) r.sigalgs.push(e.readUInt16BE(i));
+    }
+    return r;
+  } catch (e) { return null; }
+}
+const offered = h => !h || h.bad ? null : [h.versions.join('/'), h.sni ? 'server name "' + h.sni + '"' : 'no server name (SNI)'].join(', ');
+function certInfo(x) {
+  const names = [];
+  for (const part of String(x.subjectAltName || '').split(/,\s*/)) { const m = part.match(/^(DNS|IP Address):(.+)$/); if (m) names.push(m[2].trim()); }
+  const cn = (x.subject.match(/(?:^|\n)CN=([^\n]+)/) || [])[1] || '';
+  return { subject: cn, issuer: (x.issuer.match(/(?:^|\n)CN=([^\n]+)/) || [])[1] || x.issuer, names: names.length ? names : (cn ? [cn] : []), validFrom: new Date(x.validFrom).toISOString(), validTo: new Date(x.validTo).toISOString(), keyType: x.publicKey.asymmetricKeyType };
+}
+function nameMatches(names, host) {
+  host = String(host).toLowerCase();
+  return names.some(n => { n = n.toLowerCase(); return n === host || (n.startsWith('*.') && host.endsWith(n.slice(1)) && host.split('.').length === n.split('.').length); });
+}
+// -> [what happened, what to check]
+function explainHandshake(info, cert) {
+  const h = info.hello, err = info.tlsError, how = info.closedBy === 'FIN' ? 'closed' : info.closedBy ? 'reset (' + info.closedBy + ')' : 'closed';
+  if (info.timedOut) return ['TLS handshake not completed within 15 s', 'the node stopped responding part way through the handshake - check the node\'s log'];
+  if (!info.bytes) return ['TCP connection ' + how + ' without sending anything', 'not a TLS client: a port scan or health check, or a node waiting for the server to speak first'];
+  if (info.notTls) return ['the client did not start TLS (it sent "' + info.notTls + '")', /^(GET|POST|HEAD|OPTIONS) /.test(info.notTls) ? 'it is using ws:// or http:// - BACnet/SC needs wss://' : 'not a TLS client'];
+  if (h && !h.bad && !h.versions.includes('TLS 1.3')) return ['the node offered only ' + h.versions.join('/') + '; BACnet/SC requires TLS 1.3', 'enable TLS 1.3 on the node (on Windows, TLS 1.3 needs Windows Server 2022 / Windows 11 or later, or a BACnet stack with its own TLS library)'];
+  const errAlert = err && String(err.code || '').match(/ALERT_([A-Z_]+)$/);   // TLS 1.3 alerts are encrypted: OpenSSL reports them as the error
+  const alertName = info.alert ? info.alert.name : errAlert ? errAlert[1].toLowerCase() : null;
+  if (alertName) {
+    const a = alertName, hints = {
+      unknown_ca: 'the node does not trust the CA that issued the hub certificate - install that CA (and any intermediate CA) in the node\'s trust store',
+      bad_certificate: 'the node rejected the hub certificate', certificate_unknown: 'the node rejected the hub certificate (untrusted issuer, wrong name, or missing key usage)',
+      certificate_expired: 'the hub certificate has expired or the node\'s clock is wrong', certificate_revoked: 'the hub certificate has been revoked',
+      handshake_failure: 'no TLS parameters in common (signature algorithm or cipher)', protocol_version: 'TLS version mismatch - BACnet/SC needs TLS 1.3',
+      unrecognized_name: 'the node used a host name the hub does not recognise', decrypt_error: 'a signature failed - often the node cannot use its own private key' };
+    return ['the node aborted the TLS handshake with alert "' + a + '"', hints[a] || null];
+  }
+  if (err && !/socket hang up|ECONNRESET/i.test(err.message + err.code)) {
+    const m = String(err.message).replace(/^.*SSL routines:[^:]*:/, '').replace(/:\.\.\/.*$/, '').replace(/:$/, '').trim();
+    return ['TLS handshake failed: ' + m + (err.code ? ' (' + err.code + ')' : ''), /no suitable signature|no shared/i.test(m) ? 'the node and the hub have no signature algorithm / cipher in common' : null];
+  }
+  if (!info.recs[23]) {
+    // the node read the hub's certificate and walked away without an alert
+    const nameHint = h && h.sni && cert && !nameMatches(cert.names, h.sni)
+      ? 'the node connects to "' + h.sni + '" but the hub certificate is only for ' + cert.names.join(', ') + ' - use one of those names in the node\'s wss:// URI, or issue the hub certificate for "' + h.sni + '"' : null;
+    const expired = cert && (Date.parse(cert.validTo) < Date.now() || Date.parse(cert.validFrom) > Date.now()) ? 'the hub certificate is not valid now (' + cert.validFrom.slice(0, 10) + ' to ' + cert.validTo.slice(0, 10) + ')' : null;
+    return ['the node ' + how + ' the connection after receiving the hub certificate, without saying why',
+      nameHint || expired || 'the node most likely does not accept the hub certificate (issued by "' + (cert ? cert.issuer : '?') + '"): check that this CA, and any intermediate CA, is trusted on the node, that the name in its wss:// URI is in the certificate, and that it can reach the CA\'s revocation list (CRL) if it checks revocation'];
+  }
+  return ['the node ' + how + ' the connection after sending its certificate, before the handshake completed',
+    'the node probably could not sign with its own private key (on Windows the key must be readable by the account the BACnet driver runs as, and must support RSA-PSS for TLS 1.3 - keys from a legacy CryptoAPI provider do not), or it rejected the hub certificate late - check the node\'s log'];
+}
+function certHint(code, peer) {
+  const issuer = peer && peer.issuer ? (peer.issuer.CN || Object.values(peer.issuer).join(',')) : '?';
+  if (/UNABLE_TO_GET_ISSUER|UNABLE_TO_VERIFY_LEAF|SELF_SIGNED|ISSUER_CERT/.test(code || '')) return 'its issuer "' + issuer + '" is not in caFile - add that CA certificate (and, with a two-tier PKI, the root and the issuing CA) to scHub.caFile';
+  if (/EXPIRED|NOT_YET_VALID/.test(code || '')) return 'the node certificate is outside its validity period (or a clock is wrong)';
+  if (/PURPOSE/.test(code || '')) return 'the node certificate is not allowed for client authentication - use a template with the Client Authentication key usage';
+  return null;
+}
+
 // ------------------------------------------------------------------ hub function (AB.5.3) with the local node attached
 // opts: { port, bind, cert + key | pfx, ca, passphrase, verifyPeers, vmac:Buffer, uuid:Buffer, heartbeat (s), maxConnections, maxBvlc, maxNpdu }
 // cb:   { npdu(fromVmacHex, npdu, isBroadcast), log(dir, svc, src, dst, info) }
@@ -156,47 +245,94 @@ class Hub {
   }
   nextId() { this.msgId = (this.msgId + 1) & 0xFFFF; return this.msgId; }
   log(svc, who, info) { if (this.cb.log) this.cb.log('SYS', svc, who, 'SC hub', info); }
-  fail(addr, why, c) {
-    this.failures.push({ time: new Date().toISOString(), address: addr, vmac: c && c.vmac ? vmacStr(c.vmac) : null, uuid: c && c.uuid ? uuidStr(c.uuid) : null, error: why });
+  fail(addr, why, c, hint, offered) {
+    this.failures.push({ time: new Date().toISOString(), address: addr, vmac: c && c.vmac ? vmacStr(c.vmac) : null, uuid: c && c.uuid ? uuidStr(c.uuid) : null, error: why, hint: hint || null, offered: offered || null });
     if (this.failures.length > 20) this.failures.shift();
-    this.log('SC-Connection', addr, 'refused: ' + why);
+    this.log('SC-Connection', addr, 'refused: ' + why + (hint ? ' - ' + hint : '') + (offered ? ' [node offered: ' + offered + ']' : ''));
   }
   start() {
+    let ctx;
+    try {
+      ctx = tls.createSecureContext(Object.assign(this.o.pfx ? { pfx: this.o.pfx } : { cert: this.o.cert, key: this.o.key },
+        { passphrase: this.o.passphrase || undefined, ca: this.o.ca, minVersion: 'TLSv1.3' }));
+    } catch (e) { return Promise.reject(new Error('TLS setup failed: ' + e.message)); }
+    this.ctx = ctx;
+    try { this.cert = certInfo(new crypto.X509Certificate(ctx.context.getCertificate())); } catch (e) { this.cert = null; }
     return new Promise((resolve, reject) => {
-      const tlsOpts = Object.assign(this.o.pfx ? { pfx: this.o.pfx } : { cert: this.o.cert, key: this.o.key },
-        { passphrase: this.o.passphrase || undefined, ca: this.o.ca, minVersion: 'TLSv1.3', requestCert: true, rejectUnauthorized: !!this.o.verifyPeers });
-      let srv;
-      try { srv = https.createServer(tlsOpts, (req, res) => { res.writeHead(426, { 'content-type': 'text/plain', upgrade: 'websocket', 'sec-websocket-protocol': HUB_PROTOCOL }); res.end('BACnet/SC hub: connect with a WebSocket using sub-protocol ' + HUB_PROTOCOL + '\n'); }); }
-      catch (e) { return reject(new Error('TLS setup failed: ' + e.message)); }
-      this.srv = srv;
-      srv.on('upgrade', (req, socket) => this.upgrade(req, socket));
-      srv.on('tlsClientError', (e, s) => this.fail((s && s.remoteAddress ? s.remoteAddress.replace(/^::ffff:/, '') + ':' + s.remotePort : '?'), 'TLS handshake failed: ' + String(e.message).replace(/^.*SSL routines:[^:]*:/, '').replace(/:\.\.\/.*$/, '').replace(/:$/, '').trim() + (e.code ? ' (' + e.code + ')' : '')));
+      const srv = this.srv = net.createServer(raw => this.accept(raw));
       srv.once('error', reject);
       srv.listen(this.o.port, this.o.bind, () => { srv.removeListener('error', reject); srv.on('error', e => this.log('SC-Hub', '', 'server error: ' + e.message)); resolve(); });
     });
   }
   stop() {
     for (const c of this.conns) this.disconnect(c, 'hub stopping');
+    for (const r of this.raws || []) r.destroy();
     return new Promise(r => { if (!this.srv) return r(); this.srv.close(() => r()); setTimeout(r, 1500); });
   }
-  upgrade(req, socket) {
-    const addr = (socket.remoteAddress || '').replace(/^::ffff:/, '') + ':' + socket.remotePort;
-    const bad = (code, why) => { this.fail(addr, why); socket.end('HTTP/1.1 ' + code + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); };
+  // Every TCP connection: the client's TLS records are watched on their way into the TLS layer, so a refused or abandoned
+  // handshake can be explained (what the node offered, how far it got, how it closed).
+  accept(raw) {
+    const addr = (raw.remoteAddress || '?').replace(/^::ffff:/, '') + ':' + raw.remotePort;
+    const info = { bytes: 0, recs: {}, hello: null, alert: null, notTls: null, pend: null, skip: 0, closedBy: null, tlsError: null, secure: false, done: false };
+    (this.raws = this.raws || new Set()).add(raw);
+    raw.setNoDelay(true);
+    const pipe = new Duplex({ read() {}, write(chunk, enc, cb) { raw.write(chunk, cb); }, final(cb) { raw.end(); cb(); }, destroy(err, cb) { raw.destroy(); cb(err); } });
+    raw.on('data', d => { info.bytes += d.length; if (!info.done) watchTls(info, d); pipe.push(d); });
+    raw.on('end', () => { info.closedBy = info.closedBy || 'FIN'; pipe.push(null); });
+    raw.on('error', e => { info.closedBy = e.code || e.message; });
+    let t;
+    raw.on('close', () => { this.raws.delete(raw); clearTimeout(hsTimer); pipe.destroy(); if (!info.secure && !info.reported) report(); });
+    const report = () => {
+      info.reported = true;
+      const off = offered(info.hello), [why, hint] = explainHandshake(info, this.cert);
+      this.fail(addr, why, null, hint, off);
+    };
+    try { t = new tls.TLSSocket(pipe, { isServer: true, secureContext: this.ctx, requestCert: true, rejectUnauthorized: false, enableTrace: !!this.o.traceTls }); }
+    catch (e) { this.fail(addr, 'TLS setup failed: ' + e.message); raw.destroy(); return; }
+    t.on('error', e => { info.tlsError = info.tlsError || e; });
+    const hsTimer = setTimeout(() => { if (!info.secure) { info.timedOut = true; raw.destroy(); } }, 15000);
+    t.on('secure', () => {
+      info.secure = true; info.done = true; info.pend = null; clearTimeout(hsTimer);
+      const peer = t.getPeerCertificate(), subject = peer && peer.subject ? (peer.subject.CN || Object.values(peer.subject).join(',')) : '';
+      if (this.o.verifyPeers) {
+        let ve = null; try { ve = t._handle && t._handle.verifyError ? t._handle.verifyError() : null; } catch (e) { ve = e; }
+        if (!peer || !peer.subject) { this.fail(addr, 'the node sent no certificate', null, 'BACnet/SC needs a client certificate: select the operational certificate in the node\'s BACnet/SC port settings (or set scHub.verifyPeers false to test without one)', offered(info.hello)); return t.destroy(); }
+        if (ve) { this.fail(addr, 'node certificate "' + subject + '" rejected: ' + (ve.code || ve.message), null, certHint(ve.code, peer), offered(info.hello)); return t.destroy(); }
+      }
+      this.httpUpgrade(t, addr, subject);
+    });
+  }
+  // HTTP/1.1 WebSocket upgrade over the TLS connection (RFC 6455 4.2)
+  httpUpgrade(socket, addr, subject) {
+    let buf = Buffer.alloc(0);
+    const timer = setTimeout(() => { socket.removeListener('close', onClose); this.fail(addr, 'TLS connection made, but no WebSocket upgrade request followed', null, 'the node connected and then sent nothing - check that its URI is wss://host:port (not https://) and its log'); socket.destroy(); }, 10000);
+    const onClose = () => { clearTimeout(timer); this.fail(addr, 'TLS connection made, then closed by the node before any WebSocket request', null, 'the node accepted the hub\'s certificate but gave up afterwards - see the node\'s own log; if the node checks certificate revocation, make sure it can reach the CRL', null); };
+    const onData = d => {
+      buf = Buffer.concat([buf, d]);
+      const i = buf.indexOf('\r\n\r\n');
+      if (i < 0) { if (buf.length > 8192) { clearTimeout(timer); socket.removeListener('close', onClose); this.fail(addr, 'oversized HTTP request'); socket.destroy(); } return; }
+      clearTimeout(timer); socket.removeListener('data', onData); socket.removeListener('close', onClose);
+      const lines = buf.slice(0, i).toString('latin1').split('\r\n'), headers = {};
+      for (const l of lines.slice(1)) { const k = l.indexOf(':'); if (k > 0) headers[l.slice(0, k).trim().toLowerCase()] = l.slice(k + 1).trim(); }
+      this.upgrade({ method: lines[0].split(' ')[0], headers }, socket, buf.slice(i + 4), addr, subject);
+    };
+    socket.on('data', onData); socket.once('close', onClose);
+  }
+  upgrade(req, socket, rest, addr, subject) {
+    const bad = (code, why, hint) => { this.fail(addr, why, null, hint); socket.end('HTTP/1.1 ' + code + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); };
     const protos = String(req.headers['sec-websocket-protocol'] || '').split(',').map(s => s.trim());
-    if (String(req.headers.upgrade || '').toLowerCase() !== 'websocket' || !req.headers['sec-websocket-key']) return bad('400 Bad Request', 'not a WebSocket upgrade');
+    if (String(req.headers.upgrade || '').toLowerCase() !== 'websocket' || !req.headers['sec-websocket-key']) return bad('426 Upgrade Required\r\nUpgrade: websocket', 'not a WebSocket upgrade (' + req.method + ' request)', 'a web browser or https:// client? BACnet/SC nodes connect with wss://');
     if (String(req.headers['sec-websocket-version']) !== '13') return bad('426 Upgrade Required\r\nSec-WebSocket-Version: 13', 'WebSocket version ' + req.headers['sec-websocket-version']);
-    if (!protos.includes(HUB_PROTOCOL)) return bad('400 Bad Request', protos.includes(DC_PROTOCOL) ? 'direct connections are not supported (this is a hub)' : 'missing sub-protocol ' + HUB_PROTOCOL);
+    if (!protos.includes(HUB_PROTOCOL)) return bad('400 Bad Request', protos.includes(DC_PROTOCOL) ? 'direct connections are not supported (this is a hub)' : 'missing sub-protocol ' + HUB_PROTOCOL, protos.includes(DC_PROTOCOL) ? 'set this address as the node\'s primary hub URI, not as a direct-connect URI' : null);
     if (this.conns.size >= this.o.maxConnections) return bad('503 Service Unavailable', 'connection limit ' + this.o.maxConnections + ' reached');
     const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + WS_GUID).digest('base64');
     socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\nSec-WebSocket-Protocol: ' + HUB_PROTOCOL + '\r\n\r\n');
-    socket.setNoDelay(true);
-    let subject = '';
-    try { const pc = socket.getPeerCertificate(); subject = pc && pc.subject ? (pc.subject.CN || Object.values(pc.subject).join(',')) : ''; } catch (e) { /* none */ }
-    const c = { ws: new WsConn(socket, this.o.maxBvlc + 64), addr, subject, state: 'awaiting', vmac: null, uuid: null, since: null, rx: 0, tx: 0, maxNpdu: 1497, maxBvlc: 1600 };
+    const c = { ws: new WsConn(socket, this.o.maxBvlc + 64, rest), addr, subject, state: 'awaiting', vmac: null, uuid: null, since: null, rx: 0, tx: 0, maxNpdu: 1497, maxBvlc: 1600 };
     this.conns.add(c);
     c.ws.onmessage = b => this.onMessage(c, b);
     c.ws.onclose = () => this.gone(c);
     this.arm(c, this.o.connectWait * 1000, 'no Connect-Request');
+    if (rest.length) c.ws.parseSafe();
   }
   arm(c, ms, why) { clearTimeout(c.timer); c.timer = setTimeout(() => { if (c.state === 'awaiting') this.fail(c.addr, why, c); else this.log('SC-Connection', this.who(c), 'closed: ' + why); c.ws.close(1000, why); }, ms); }
   who(c) { return (c.vmac ? vmacStr(c.vmac) : '?') + ' ' + c.addr; }
@@ -296,7 +432,7 @@ class Hub {
   status() {
     return {
       enabled: true, port: this.o.port, bind: this.o.bind, vmac: vmacStr(this.o.vmac), uuid: uuidStr(this.o.uuid), verifyPeers: !!this.o.verifyPeers, heartbeat: this.o.heartbeat,
-      since: new Date(this.started).toISOString(), stats: this.stats,
+      since: new Date(this.started).toISOString(), stats: this.stats, certificate: this.cert, traceTls: !!this.o.traceTls,
       nodes: this.connected().map(c => ({ vmac: vmacStr(c.vmac), uuid: uuidStr(c.uuid), address: c.addr, certificate: c.subject, since: c.since, rx: c.rx, tx: c.tx, maxNpdu: c.maxNpdu })),
       recentFailures: this.failures.slice().reverse()
     };
@@ -401,5 +537,5 @@ function signCsr(csrBytes, ca, days) {
   return issueCert({ subject, spki, issuer: ca.subject, issuerKey: ca.key, issuerSpki: ca.spki, days: days || 1825, ca: false });
 }
 
-module.exports = { FN, FN_NAME, ERR, CTRL, OPT, BCAST, HUB_PROTOCOL, ScError, decode, encode, result, Hub, randomVmac, parseVmac, parseUuid, vmacStr, uuidStr, hex,
+module.exports = { watchTls, explainHandshake, FN, FN_NAME, ERR, CTRL, OPT, BCAST, HUB_PROTOCOL, ScError, decode, encode, result, Hub, randomVmac, parseVmac, parseUuid, vmacStr, uuidStr, hex,
   certs: { loadOrMakeCa, makeOperational, signCsr, localNames, pem, unpem, subjectDer } };

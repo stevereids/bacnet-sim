@@ -103,6 +103,29 @@ Here the simulator does the signing.
 If the connection is refused, check the hub panel on the simulator's web page. As a temporary check you can set
 `"verifyPeers": false`, which makes the hub accept nodes without a valid certificate. Leave it on for real use.
 
+## Troubleshooting refused connections
+
+The hub panel on the web page lists each refused connection with three columns:
+
+* **What happened**: how far the connection got.
+* **What to check**: the most likely cause.
+* **Node offered**: the TLS versions the node offered and the host name it asked for (SNI).
+
+The hub watches the node's side of the TLS handshake, so it can tell these cases apart:
+
+| What happened | Usual cause |
+|---|---|
+| *closed the connection after receiving the hub certificate, without saying why* | The node does not accept the hub certificate: its CA (or an intermediate CA) is not trusted on the node, the host name in the node's `wss://` URI is not in the certificate, or the node cannot reach the CA's revocation list. If the host name the node asked for is not in the certificate, the hint names both. |
+| *aborted the TLS handshake with alert "unknown_ca" / "certificate_unknown" / ...* | The node rejected the hub certificate and said why. |
+| *closed the connection after sending its certificate, before the handshake completed* | The node could not sign with its own private key, or rejected the hub late. On Windows, the key must be readable by the account the BACnet driver runs as, and for TLS 1.3 it must support RSA-PSS. Keys held by a legacy CryptoAPI provider (older certificate templates) cannot do this; use a template with a *Key Storage Provider*. |
+| *node certificate "..." rejected: UNABLE_TO_GET_ISSUER_CERT_LOCALLY* | The node's CA is not in `caFile`. With a two-tier PKI, include both the root and the issuing CA. |
+| *the node offered only TLS 1.2* | BACnet/SC requires TLS 1.3. |
+| *did not start TLS* | The node is using `ws://` instead of `wss://`. |
+| *TLS connection made, then closed by the node before any WebSocket request* | The TLS handshake worked but the node gave up afterwards. See the node's own log. |
+
+At startup the console shows the hub certificate's subject, issuer, expiry date and the names it is valid for. The node's `wss://` host
+must be one of those names. For a full handshake trace, start with `--sc-trace`.
+
 ## Settings (`scHub` in bacnet-sim.json)
 
 | Setting | Default | Meaning |
@@ -118,6 +141,7 @@ If the connection is refused, check the hub panel on the simulator's web page. A
 | `verifyPeers` | true | `false` accepts nodes without a valid certificate (troubleshooting only). |
 | `heartbeatTimeout` | 300 | Seconds. A node that sends nothing for twice this long is disconnected (nodes send Heartbeat-Requests). |
 | `maxConnections` | 64 | Maximum number of simultaneous node connections. |
+| `traceTls` | false | Print every TLS handshake message to the console (`--sc-trace`). For deep troubleshooting only. |
 | `vmac`, `uuid` | "" | Hub VMAC (12 hex digits) and Device UUID. When empty, random values are created once and kept in `bacnet-sim-state-sc-identity.json` beside the state file. |
 
 ## What is implemented
