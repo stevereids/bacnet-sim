@@ -490,12 +490,18 @@ async function testClient(o, B, out) {
     catch (e) { step('DNS lookup', false, host + ': ' + e.code); return finish(1); }
   } else step('Host is an IP address', null, 'no server name (SNI) is sent and the hub certificate must contain IP ' + host + ' for a strict host-name check');
   // ---- TCP
-  const tcp = await new Promise(res => {
-    const s = net.connect({ host: addrs[0], port }); const tm = setTimeout(() => { s.destroy(); res({ err: 'timed out after ' + T + ' ms' }); }, T);
-    s.once('connect', () => { clearTimeout(tm); res({ s }); }); s.once('error', e => { clearTimeout(tm); res({ err: e.code || e.message }); });
-  });
-  if (tcp.err) { step('TCP connect to ' + addrs[0] + ':' + port, false, tcp.err + (tcp.err === 'ECONNREFUSED' ? ' - nothing listening: is the hub running and is the port right?' : ' - firewall / security group?')); return finish(1); }
-  step('TCP connect to ' + addrs[0] + ':' + port, true, ms());
+  let tcp = null, addr = null;
+  for (const a of addrs) {                                              // like a real client: try each address in turn
+    tcp = await new Promise(res => {
+      const s = net.connect({ host: a, port }); const tm = setTimeout(() => { s.destroy(); res({ err: 'timed out after ' + T + ' ms' }); }, T);
+      s.once('connect', () => { clearTimeout(tm); res({ s }); }); s.once('error', e => { clearTimeout(tm); res({ err: e.code || e.message }); });
+    });
+    addr = a;
+    if (!tcp.err) break;
+    step('TCP connect to ' + (net.isIPv6(a) ? '[' + a + ']' : a) + ':' + port, addrs.length > 1 && a !== addrs[addrs.length - 1] ? null : false, tcp.err + (tcp.err === 'ECONNREFUSED' ? ' - nothing listening: is the hub running and is the port right?' : ' - firewall / security group?'));
+  }
+  if (tcp.err) return finish(1);
+  step('TCP connect to ' + (net.isIPv6(addr) ? '[' + addr + ']' : addr) + ':' + port, true, ms());
   // ---- TLS
   const tl = await new Promise(res => {
     const s = tls.connect({ socket: tcp.s, servername: isIp ? undefined : host, secureContext: ctx, minVersion: 'TLSv1.3', ALPNProtocols: ['http/1.1'], rejectUnauthorized: false, checkServerIdentity: () => undefined });
