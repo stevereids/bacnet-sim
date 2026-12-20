@@ -199,8 +199,31 @@ const rp = (inv, oid, pid) => B.apdu.confirmedReq(inv, 12, Buffer.concat([E.objI
     assert.ok(/"stranger" rejected/.test(f.error) && /not in caFile/.test(f.hint), JSON.stringify(f)); assert.ok(stranger);
     ok('refused-connection diagnostics: untrusted hub certificate, name mismatch (SNI), TLS 1.2 only, plain ws://, node certificate from an unknown CA');
 
+    // a node that closes right after the WebSocket upgrade (what Desigo CC did) is reported, with its request and the hub's response
+    const quitter = await node('node-c'); quitter.end(); f = await lastFailure();
+    assert.ok(/ms after the hub accepted its WebSocket upgrade, without sending a Connect-Request/.test(f.error) && /HTTP 101/.test(f.hint), JSON.stringify(f));
+    assert.ok(/^GET \/hub HTTP\/1\.1/.test(f.request) && /Sec-WebSocket-Protocol: hub\.bsc\.bacnet\.org/.test(f.request) && /^HTTP\/1\.1 101/.test(f.response) && /"localhost"/.test(f.offered), JSON.stringify(f));
+    ok('node closing right after the WebSocket upgrade is listed, with its HTTP request and the hub\'s 101 response');
+
+    // the node test client (--sc-test), as run on a node's PC: .pfx with password, DER CA file
+    if (cp.spawnSync('openssl', ['version']).status === 0) {
+      cp.spawnSync('openssl', ['pkcs12', '-export', '-in', 'node-a.crt', '-inkey', 'node-a.key', '-out', 'node-a.pfx', '-passout', 'pass:pw1'], { cwd: path.join(dir, 'sc-certs') });
+      const tc = a => cp.spawnSync(isExe ? entry : process.execPath, (isExe ? [] : [entry]).concat(a), { cwd: dir, encoding: 'utf8', timeout: 40000 });
+      let t = tc(['--sc-test', 'wss://localhost:' + SCPORT + '/hub', '--sc-pfx', 'sc-certs/node-a.pfx', '--sc-pass', 'pw1', '--sc-ca', 'sc-certs/ca.cer']);
+      assert.strictEqual(t.status, 0, t.stdout + t.stderr);
+      for (const re of [/\[ OK \] TLS handshake - TLSv1\.3/, /\[ OK \] Hub certificate trusted/, /\[ OK \] Hub certificate matches "localhost"/, /\[ OK \] WebSocket upgrade/, /\[ OK \] BACnet\/SC Connect-Accept - our VMAC .* hub VMAC/, /\[ OK \] Who-Is .* 3 I-Am/, /Object_Name: "/, /\[ OK \] ReadProperty Object_Name - 3 of 3/, /\[ OK \] Disconnect/, /0 failed/]) assert.ok(re.test(t.stdout), re + '\n' + t.stdout);
+      const rep = fs.readdirSync(dir).find(x => /^sc-test-.*\.txt$/.test(x)); assert.ok(rep && /Connect-Accept/.test(fs.readFileSync(path.join(dir, rep), 'utf8')));
+      t = tc(['--sc-test', 'wss://wrong.example:' + SCPORT, '--sc-ip', '127.0.0.1', '--sc-pfx', 'sc-certs/node-a.pfx', '--sc-pass', 'pw1', '--sc-ca', 'sc-certs/ca.cer']);
+      assert.strictEqual(t.status, 1); assert.ok(/\[FAIL\] Hub certificate matches "wrong\.example"/.test(t.stdout) && /stopping here like a strict node/.test(t.stdout), t.stdout);
+      t = tc(['--sc-test', 'wss://localhost:' + SCPORT, '--sc-pfx', 'sc-certs/node-a.pfx', '--sc-pass', 'pw1', '--sc-ca', 'other-ca/ca.crt']);
+      assert.strictEqual(t.status, 1); assert.ok(/\[FAIL\] Hub certificate trusted/.test(t.stdout), t.stdout);
+      t = tc(['--sc-test', 'wss://localhost:' + SCPORT, '--sc-pfx', 'sc-certs/node-a.pfx', '--sc-pass', 'nope', '--sc-ca', 'sc-certs/ca.cer']);
+      assert.ok(/wrong password/.test(t.stdout), t.stdout);
+      ok('--sc-test node client: full run passes and writes a report; host-name mismatch, untrusted hub CA and wrong .pfx password reported');
+    } else console.log('skip - --sc-test client tests (no openssl command)');
+
     // disconnect
-    id = b.send(SC.FN.DISCONNECT_REQ); m = await b.wait(q => q.id === id); assert.strictEqual(m.fn, SC.FN.DISCONNECT_ACK);
+    id = b.send(SC.FN.DISCONNECT_REQ); m = await b.wait(q => q.id === id && q.fn !== SC.FN.NPDU); assert.strictEqual(m.fn, SC.FN.DISCONNECT_ACK);
     await sleep(300); assert.ok(b.closed || b.wsClosed);
     ok('Disconnect-Request -> Disconnect-ACK and close');
 

@@ -7,7 +7,7 @@
 // Zero npm dependencies - only Node built-ins - so it bundles into one .exe.
 // ============================================================================
 const fs = require('fs'), path = require('path'), http = require('http'), dgram = require('dgram'), crypto = require('crypto');
-const VERSION = '1.2.2';
+const VERSION = '1.2.3';
 let isSea = false; try { isSea = require('node:sea').isSea(); } catch (e) { /* older Node or not a single-executable app */ }
 
 // Assets are embedded by build.js (__ASSETS__); when run from source they are read from this folder.
@@ -68,15 +68,25 @@ BACnet/SC hub (see docs/bacnet-sc.md):
   --sc-names <list>      extra host names / IP addresses for the hub certificate (with --sc-make-certs)
   --sc-sign-csr <file>   sign a certificate request (.csr, e.g. from Desigo CC) with the lab CA, then exit
   --sc-make-node <name>  create a key and certificate for another BACnet/SC node, then exit
+
+BACnet/SC node test client (connects to a hub, reports every step, writes sc-test-<time>.txt):
+  --sc-test wss://host:port   hub to test, e.g. --sc-test wss://awsad02.bms.local:47808
+  --sc-pfx <file>        node certificate + key (.pfx exported with its private key); password asked for,
+                         or --sc-pass <pw> / environment variable BACNET_SC_PASS
+  --sc-cert <f> --sc-key <f>  node certificate and key as PEM files instead of a .pfx
+  --sc-ca <file>         CA certificate(s) that issued the hub certificate (.cer DER or PEM)
+  --sc-insecure          carry on even if the hub certificate is not trusted or does not match the host name
+  --sc-no-read           skip ReadProperty of the devices found
+  --sc-ip <address>      connect to this IP address instead of looking up the URI's host name
 `;
-const VALUE_FLAGS = ['config', 'udp-port', 'bind', 'broadcast', 'network', 'http-port', 'http-bind', 'state', 'allow-host', 'sc-port', 'sc-names', 'sc-sign-csr', 'sc-make-node'];
+const VALUE_FLAGS = ['config', 'udp-port', 'bind', 'broadcast', 'network', 'http-port', 'http-bind', 'state', 'allow-host', 'sc-port', 'sc-names', 'sc-sign-csr', 'sc-make-node', 'sc-test', 'sc-pfx', 'sc-pass', 'sc-cert', 'sc-key', 'sc-ca', 'sc-ip'];
 function parseArgs(argv) {                                      // tolerant: ignores anything that is not a --flag (the exe path may appear in argv)
   const o = {};
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i]; if (!a.startsWith('--')) continue;
     const eq = a.indexOf('='), k = eq < 0 ? a.slice(2) : a.slice(2, eq);
     if (VALUE_FLAGS.includes(k)) { o[k] = eq < 0 ? argv[++i] : a.slice(eq + 1); if (o[k] === undefined) fatal('missing value for --' + k); }
-    else if (['verbose', 'help', 'version', 'sc-hub', 'sc-make-certs', 'sc-trace'].includes(k)) o[k] = true;
+    else if (['verbose', 'help', 'version', 'sc-hub', 'sc-make-certs', 'sc-trace', 'sc-insecure', 'sc-no-read'].includes(k)) o[k] = true;
     else fatal('unknown option --' + k + '\n\n' + HELP);
   }
   return o;
@@ -91,6 +101,37 @@ if (args.version) { console.log(VERSION); process.exit(0); }
 // relative paths resolve beside the .exe (or the current directory when run from source)
 const baseDir = isSea ? path.dirname(process.execPath) : process.cwd();
 const rel = p => path.resolve(baseDir, p);
+
+// ------------------------------------------------------------------ BACnet/SC node test client (runs instead of the simulator)
+if (args['sc-test']) {
+  const sc = { exports: {} }; new Function('module', 'require', A.sc)(sc, require);
+  const cod = { exports: {} }; new Function('module', A.codec)(cod);
+  const file = f => { for (const p of [path.resolve(process.cwd(), f), rel(f)]) if (fs.existsSync(p)) return fs.readFileSync(p); fatal('no such file: ' + f); };
+  const caBuf = args['sc-ca'] ? file(args['sc-ca']) : null;
+  const caPem = !caBuf ? undefined : /-----BEGIN CERTIFICATE-----/.test(caBuf.toString('latin1')) ? caBuf.toString('latin1') : (() => { try { return sc.exports.certs.pem('CERTIFICATE', new crypto.X509Certificate(caBuf).raw); } catch (e) { fatal('--sc-ca: not a PEM or DER certificate'); } })();
+  if (!args['sc-pfx'] && !(args['sc-cert'] && args['sc-key'])) fatal('--sc-test needs the node certificate: --sc-pfx file.pfx (or --sc-cert file.crt --sc-key file.key)');
+  if (!caPem) console.error('note: no --sc-ca given - the hub certificate cannot be checked (use --sc-insecure to carry on regardless)');
+  const ask = q => new Promise(res => {                                   // password prompt without echo
+    if (!process.stdin.isTTY) return res('');
+    process.stdout.write(q); const inp = process.stdin; let v = ''; inp.setRawMode(true); inp.resume();
+    const on = ch => { ch = ch.toString('utf8'); for (const c of ch) { if (c === '\r' || c === '\n') { inp.setRawMode(false); inp.pause(); inp.removeListener('data', on); process.stdout.write('\n'); return res(v); } if (c === '\u0003') process.exit(130); if (c === '\u007f' || c === '\b') v = v.slice(0, -1); else v += c; } };
+    inp.on('data', on);
+  });
+  (async () => {
+    let pass = args['sc-pass'] !== undefined ? args['sc-pass'] : process.env.BACNET_SC_PASS;
+    if (pass === undefined && args['sc-pfx']) pass = await ask('Password for ' + args['sc-pfx'] + ' (Enter if none): ');
+    const o = { url: args['sc-test'], pfx: args['sc-pfx'] ? file(args['sc-pfx']) : undefined, cert: args['sc-cert'] ? file(args['sc-cert']) : undefined, key: args['sc-key'] ? file(args['sc-key']) : undefined,
+      passphrase: pass, ca: caPem, insecure: !!args['sc-insecure'], read: !args['sc-no-read'], ip: args['sc-ip'] };
+    const r = await sc.exports.testClient(o, cod.exports, l => console.log(l));
+    const stamp2 = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+    const out = path.resolve(process.cwd(), 'sc-test-' + stamp2 + '.txt');
+    try { fs.writeFileSync(out, r.report); console.log('report written to ' + out); } catch (e) { console.error('cannot write the report: ' + e.message); }
+    setTimeout(() => process.exit(r.code), 600);
+  })().catch(e => fatal('test client: ' + e.stack));
+} else startSimulator();
+
+// ------------------------------------------------------------------ everything below: the simulator itself
+function startSimulator() {
 
 const cfgPath = rel(args.config || 'bacnet-sim.json');
 const cfg = Object.assign({}, DEFAULTS);
@@ -345,3 +386,4 @@ function shutdown(sig) {
 }
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) { try { process.on(s, () => shutdown(s)); } catch (e) { /* signal not available on this OS */ } }
 process.on('uncaughtException', e => { console.error(stamp(), 'unexpected error:', e && e.stack || e); });
+}

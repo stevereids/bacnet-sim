@@ -122,9 +122,38 @@ The hub watches the node's side of the TLS handshake, so it can tell these cases
 | *the node offered only TLS 1.2* | BACnet/SC requires TLS 1.3. |
 | *did not start TLS* | The node is using `ws://` instead of `wss://`. |
 | *TLS connection made, then closed by the node before any WebSocket request* | The TLS handshake worked but the node gave up afterwards. See the node's own log. |
+| *the node closed the connection N ms after the hub accepted its WebSocket upgrade, without sending a Connect-Request* | TLS and the WebSocket upgrade both completed, then the node left. A close within a few milliseconds usually means the node did not accept the hub's HTTP 101 answer. The entry's **request / response** link shows the node's exact HTTP request and the hub's answer. |
 
 At startup the console shows the hub certificate's subject, issuer, expiry date and the names it is valid for. The node's `wss://` host
 must be one of those names. For a full handshake trace, start with `--sc-trace`.
+
+## Node test client (`--sc-test`)
+
+The same program can act as a BACnet/SC **node** and test a hub step by step. Run it on the PC where the real node
+(e.g. Desigo CC) runs, with the same certificate exported as a `.pfx`, to tell apart problems with certificates and the network from
+problems in the node itself:
+
+```
+bacnet-sim --sc-test wss://awsad02.bms.local:47808 --sc-pfx desigo.pfx --sc-ca bmsCA.cer
+```
+
+It asks for the `.pfx` password (or use `--sc-pass` or the `BACNET_SC_PASS` environment variable). It then reports, with OK / FAIL / WARN:
+
+* the node certificate (subject, issuer, validity, key usage) and the trusted CA(s)
+* the DNS lookup and TCP connection
+* the TLS 1.3 handshake: cipher, whether the node certificate was sent, the hub's certificate chain, whether it is trusted by `--sc-ca`,
+  and whether it matches the host name in the URI
+* the WebSocket upgrade, including the exact request sent and response received, and checks on that response
+* the BACnet/SC Connect-Request and Connect-Accept (VMACs, UUID, sizes), a heartbeat, Who-Is with the I-Am answers, and
+  ReadProperty Object_Name of up to 10 devices
+* Disconnect
+
+The report is also written to `sc-test-<date>-<time>.txt` in the current folder. Other options:
+
+* `--sc-cert` and `--sc-key`: PEM files instead of a `.pfx`
+* `--sc-insecure`: carry on after a certificate problem
+* `--sc-ip <address>`: connect to a given address while keeping the URI host for the name checks
+* `--sc-no-read`: skip the ReadProperty step
 
 ## Settings (`scHub` in bacnet-sim.json)
 
