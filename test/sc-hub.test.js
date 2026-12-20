@@ -203,7 +203,8 @@ const rp = (inv, oid, pid) => B.apdu.confirmedReq(inv, 12, Buffer.concat([E.objI
     const quitter = await node('node-c'); quitter.end(); f = await lastFailure();
     assert.ok(/ms after the hub accepted its WebSocket upgrade, without sending a Connect-Request/.test(f.error) && /HTTP 101/.test(f.hint), JSON.stringify(f));
     assert.ok(/^GET \/hub HTTP\/1\.1/.test(f.request) && /Sec-WebSocket-Protocol: hub\.bsc\.bacnet\.org/.test(f.request) && /^HTTP\/1\.1 101/.test(f.response) && /"localhost"/.test(f.offered), JSON.stringify(f));
-    ok('node closing right after the WebSocket upgrade is listed, with its HTTP request and the hub\'s 101 response');
+    assert.ok(/node request:\n\s+GET \/hub HTTP\/1\.1[\s\S]*hub response:\n\s+HTTP\/1\.1 101/.test(srv.output()), srv.output());
+    ok('node closing right after the WebSocket upgrade is listed, with its HTTP request and the hub\'s 101 response (web page and console)');
 
     // the node test client (--sc-test), as run on a node's PC: .pfx with password, DER CA file
     if (cp.spawnSync('openssl', ['version']).status === 0) {

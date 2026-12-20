@@ -7,7 +7,7 @@
 // Zero npm dependencies - only Node built-ins - so it bundles into one .exe.
 // ============================================================================
 const fs = require('fs'), path = require('path'), http = require('http'), dgram = require('dgram'), crypto = require('crypto');
-const VERSION = '1.2.3';
+const VERSION = '1.2.4';
 let isSea = false; try { isSea = require('node:sea').isSea(); } catch (e) { /* older Node or not a single-executable app */ }
 
 // Assets are embedded by build.js (__ASSETS__); when run from source they are read from this folder.
@@ -121,7 +121,7 @@ if (args['sc-test']) {
     let pass = args['sc-pass'] !== undefined ? args['sc-pass'] : process.env.BACNET_SC_PASS;
     if (pass === undefined && args['sc-pfx']) pass = await ask('Password for ' + args['sc-pfx'] + ' (Enter if none): ');
     const o = { url: args['sc-test'], pfx: args['sc-pfx'] ? file(args['sc-pfx']) : undefined, cert: args['sc-cert'] ? file(args['sc-cert']) : undefined, key: args['sc-key'] ? file(args['sc-key']) : undefined,
-      passphrase: pass, ca: caPem, insecure: !!args['sc-insecure'], read: !args['sc-no-read'], ip: args['sc-ip'] };
+      passphrase: pass, ca: caPem, insecure: !!args['sc-insecure'], read: !args['sc-no-read'], ip: args['sc-ip'], saveDir: process.cwd() };
     const r = await sc.exports.testClient(o, cod.exports, l => console.log(l));
     const stamp2 = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
     const out = path.resolve(process.cwd(), 'sc-test-' + stamp2 + '.txt');
@@ -365,6 +365,7 @@ function ready() {
     say('  BACnet/SC    hub wss://' + (cfg.scHub.bind === '0.0.0.0' ? require('os').hostname() : cfg.scHub.bind) + ':' + st.port + '   VMAC ' + st.vmac + '   UUID ' + st.uuid + (st.verifyPeers ? '' : '   (peer certificates NOT verified)'));
     if (c) {
       say('               certificate "' + c.subject + '" from "' + c.issuer + '", valid to ' + c.validTo.slice(0, 10) + ', names: ' + c.names.join(', '));
+      if (c.crl && c.crl.length) say('               revocation list (CRL) at ' + c.crl.join(' , '));
       if (Date.parse(c.validTo) < Date.now() || Date.parse(c.validFrom) > Date.now()) console.error(stamp(), 'warning: the BACnet/SC hub certificate is not valid now (' + c.validFrom.slice(0, 10) + ' to ' + c.validTo.slice(0, 10) + ')');
     }
   }

@@ -183,11 +183,21 @@ function parseClientHello(h) {
   } catch (e) { return null; }
 }
 const offered = h => !h || h.bad ? null : [h.versions.join('/'), h.sni ? 'server name "' + h.sni + '"' : 'no server name (SNI)'].join(', ');
+// CRL distribution point URIs of a certificate (extension 2.5.29.31; Node's X509Certificate does not expose them)
+function crlUris(raw) {
+  const oid = Buffer.from([0x06, 0x03, 0x55, 0x1D, 0x1F]), i = raw.indexOf(oid), out = [];
+  if (i < 0) return out;
+  try {
+    let p = i + oid.length; let n = readDer(raw, p); if (n.tag === 0x01) { p = n.end; n = readDer(raw, p); }   // skip 'critical'
+    for (let q = n.start; q < n.end - 2; q++) if (raw[q] === 0x86) { const t = readDer(raw, q); if (t.end <= n.end) { const s = raw.slice(t.start, t.end).toString('latin1'); if (/^(ldap|https?|file):/i.test(s)) { out.push(s); q = t.end - 1; } } }
+  } catch (e) { /* malformed: ignore */ }
+  return out;
+}
 function certInfo(x) {
   const names = [];
   for (const part of String(x.subjectAltName || '').split(/,\s*/)) { const m = part.match(/^(DNS|IP Address):(.+)$/); if (m) names.push(m[2].trim()); }
   const cn = (x.subject.match(/(?:^|\n)CN=([^\n]+)/) || [])[1] || '';
-  return { subject: cn, issuer: (x.issuer.match(/(?:^|\n)CN=([^\n]+)/) || [])[1] || x.issuer, names: names.length ? names : (cn ? [cn] : []), validFrom: new Date(x.validFrom).toISOString(), validTo: new Date(x.validTo).toISOString(), keyType: x.publicKey.asymmetricKeyType };
+  return { subject: cn, issuer: (x.issuer.match(/(?:^|\n)CN=([^\n]+)/) || [])[1] || x.issuer, names: names.length ? names : (cn ? [cn] : []), validFrom: new Date(x.validFrom).toISOString(), validTo: new Date(x.validTo).toISOString(), keyType: x.publicKey.asymmetricKeyType, crl: crlUris(x.raw), aia: x.infoAccess ? String(x.infoAccess).split('\n').filter(Boolean) : [] };
 }
 function nameMatches(names, host) {
   host = String(host).toLowerCase();
@@ -249,7 +259,9 @@ class Hub {
     this.failures.push({ time: new Date().toISOString(), address: addr, vmac: c && c.vmac ? vmacStr(c.vmac) : null, uuid: c && c.uuid ? uuidStr(c.uuid) : null, error: why, hint: hint || null, offered: offered || (c && c.offered) || null,
       request: request || (c && c.request) || null, response: response || (c && c.response) || null });
     if (this.failures.length > 20) this.failures.shift();
-    this.log('SC-Connection', addr, 'refused: ' + why + (hint ? ' - ' + hint : '') + (offered ? ' [node offered: ' + offered + ']' : ''));
+    const req = request || (c && c.request), res = response || (c && c.response);
+    this.log('SC-Connection', addr, 'refused: ' + why + (hint ? ' - ' + hint : '') + (offered ? ' [node offered: ' + offered + ']' : '') +
+      (req ? '\n    node request:\n      ' + req.split('\r\n').join('\n      ') + (res ? '\n    hub response:\n      ' + res.split('\r\n').join('\n      ') : '') : ''));
   }
   start() {
     let ctx;
@@ -343,7 +355,7 @@ class Hub {
     if (c.state === 'awaiting') {                                     // upgraded, but the node left before Connect-Request
       const t = Date.now() - c.upgradedAt;
       this.fail(c.addr, 'the node closed the connection ' + t + ' ms after the hub accepted its WebSocket upgrade, without sending a Connect-Request', c,
-        (t < 1000 ? 'an immediate close usually means the node did not accept the hub\'s WebSocket answer (HTTP 101) - compare the node\'s request and the hub\'s response (shown with this entry) with what the node expects. ' : '') +
+        (t < 1000 ? 'an immediate close means the node rejected the connection at this point: either the hub\'s WebSocket answer (HTTP 101, shown with this entry) or, often on Windows, a revocation check of the hub certificate that the node could not complete (is its CRL location reachable from the node?). ' : '') +
         'Run "bacnet-sim --sc-test wss://..." on the node\'s PC with the same certificates to see whether a test node can connect, and check the node\'s own log');
     }
     if (c.state === 'connected') this.log('SC-Disconnect', this.who(c), 'node disconnected' + (c.subject ? ' (' + c.subject + ')' : ''));
@@ -475,6 +487,7 @@ async function testClient(o, B, out) {
     ctx = tls.createSecureContext(Object.assign(o.pfx ? { pfx: o.pfx } : { cert: o.cert, key: o.key }, { passphrase: o.passphrase || undefined, ca: o.ca, minVersion: 'TLSv1.3' }));
     const mine = new crypto.X509Certificate(ctx.context.getCertificate()), ci = certInfo(mine);
     step('Node certificate loaded', true, '"' + ci.subject + '" issued by "' + ci.issuer + '", valid ' + ci.validFrom.slice(0, 10) + ' to ' + ci.validTo.slice(0, 10) + ', ' + ci.keyType + (mine.keyUsage && mine.keyUsage.length ? ', usage ' + mine.keyUsage.map(ekuName).join('/') : ''));
+    o.mineCrl = ci.crl; if (ci.crl.length) say('         revocation list (CRL) of this certificate: ' + ci.crl.join(' , '));
     if (mine.keyUsage && mine.keyUsage.length && !mine.keyUsage.includes('1.3.6.1.5.5.7.3.2')) step('Node certificate usage', null, 'no Client Authentication in its extended key usage - a strict hub will refuse it');
     if (Date.parse(ci.validTo) < Date.now() || Date.parse(ci.validFrom) > Date.now()) step('Node certificate validity', false, 'not valid now');
   } catch (e) {
@@ -521,6 +534,11 @@ async function testClient(o, B, out) {
   while (c && c.raw && !seen.has(c.fingerprint256)) {
     seen.add(c.fingerprint256);
     const x = new crypto.X509Certificate(c.raw), ci = certInfo(x);
+    if (o.saveDir) { try { require('fs').writeFileSync(path.join(o.saveDir, 'sc-test-hub-cert-' + depth + '.cer'), c.raw); } catch (e) { /* ignore */ } }
+    if (depth === 0 && ci.crl.length) {
+      say('         hub certificate revocation list (CRL): ' + ci.crl.join(' , '));
+      if (o.mineCrl && o.mineCrl.length && ci.crl.join() !== o.mineCrl.join()) step('Revocation list locations differ', null, 'the hub certificate\'s CRL is published at a different place from this node\'s own certificate - a node that checks revocation (as many Windows BACnet/SC drivers do) will drop the connection if it cannot fetch ' + ci.crl[0] + '. On Windows check with: certutil -urlfetch -verify sc-test-hub-cert-0.cer');
+    }
     say('         ' + depth + ': "' + ci.subject + '" issued by "' + ci.issuer + '", ' + ci.validFrom.slice(0, 10) + ' to ' + ci.validTo.slice(0, 10) + ', ' + ci.keyType + (depth === 0 ? ', names: ' + ci.names.join(', ') + (x.keyUsage ? ', usage ' + x.keyUsage.map(ekuName).join('/') : '') : '') + ', SHA-256 ' + c.fingerprint256.slice(0, 23) + '...');
     if (c.issuerCertificate === c) break; c = c.issuerCertificate; depth++;
   }

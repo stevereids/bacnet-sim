@@ -148,7 +148,11 @@ It asks for the `.pfx` password (or use `--sc-pass` or the `BACNET_SC_PASS` envi
   ReadProperty Object_Name of up to 10 devices
 * Disconnect
 
-The report is also written to `sc-test-<date>-<time>.txt` in the current folder. Other options:
+The report is also written to `sc-test-<date>-<time>.txt` in the current folder, and the hub's certificates to
+`sc-test-hub-cert-0.cer` (and `-1`, ...). The test client does not check revocation, but it shows where the hub certificate's revocation
+list (CRL) is published, and warns when that differs from the node's own certificate. A node that checks revocation (many Windows
+BACnet/SC drivers do) drops the connection if it cannot fetch that list. Check on the node's PC with
+`certutil -urlfetch -verify sc-test-hub-cert-0.cer`. Other options:
 
 * `--sc-cert` and `--sc-key`: PEM files instead of a `.pfx`
 * `--sc-insecure`: carry on after a certificate problem
