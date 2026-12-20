@@ -40,7 +40,7 @@ BACnet/IP virtual router + BBMD simulator 1.0.0 ready
   Web UI       http://127.0.0.1:8080/bacnet-sim
 ```
 
-* Open the **web UI** at the URL shown: devices, objects, overrides, alarm configuration, notification classes, protocol log.
+* Open the **web UI** at the URL shown: devices, alarm configuration, notification classes, trend logs, schedules, other objects and the BACnet/SC hub in panels you can collapse or hide, with the protocol log in a drawer at the bottom (press L). Object values, simulation modes and overrides are on the **Simulation settings** page.
 * Stop with **Ctrl+C** - the state is saved on exit (and automatically every ~30 s after a change). Closing the window also stops it; the periodic save protects your changes.
 * Tip: clicking inside a Windows console window *pauses* the program (QuickEdit mode) until you press Enter or Esc.
 
