@@ -7,7 +7,7 @@
 // Zero npm dependencies - only Node built-ins - so it bundles into one .exe.
 // ============================================================================
 const fs = require('fs'), path = require('path'), http = require('http'), dgram = require('dgram'), crypto = require('crypto');
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 let isSea = false; try { isSea = require('node:sea').isSea(); } catch (e) { /* older Node or not a single-executable app */ }
 
 // Assets are embedded by build.js (__ASSETS__); when run from source they are read from this folder.
@@ -41,6 +41,7 @@ const DEFAULTS = {
     heartbeatTimeout: 300,            // s; a node silent for twice this long is disconnected
     maxConnections: 64,
     traceTls: false,                  // print every TLS handshake message to the console (deep troubleshooting)
+    upgradeToken: 'WebSocket',        // value of the Upgrade header in the hub's HTTP 101 answer (troubleshooting only)
     vmac: '',                         // hub VMAC, 12 hex digits; empty = random, kept in the identity file
     uuid: ''                          // hub Device UUID; empty = random, kept in the identity file
   }
@@ -302,7 +303,7 @@ function startSc() {
   } else creds = { cert: fs.readFileSync(files.certFile), key: fs.readFileSync(files.keyFile) };
   const { vmac, uuid } = scIdentity();
   hub = new SC.Hub(Object.assign(creds, { port: h.port, bind: h.bind, ca, passphrase: h.keyPassphrase,
-    verifyPeers: h.verifyPeers !== false, traceTls: !!h.traceTls, heartbeat: Number(h.heartbeatTimeout), maxConnections: Number(h.maxConnections) || 64, vmac, uuid }), {
+    verifyPeers: h.verifyPeers !== false, traceTls: !!h.traceTls, upgradeToken: String(h.upgradeToken || 'WebSocket'), heartbeat: Number(h.heartbeatTimeout), maxConnections: Number(h.maxConnections) || 64, vmac, uuid }), {
     npdu: (from, npdu, bcast) => { try { run({ payload: npdu, ip: 'SC', port: from, bcast }); } catch (e) { console.error(stamp(), 'dropped SC message from ' + from + ': ' + e.message); } },
     log: (dir, svc, src, dst, info) => { try { run({ topic: 'log', dir, svc, src, dst, info }); } catch (e) { /* ignore */ } if (!cfg.verbose && /Connect|Disconnect|SC-Connection/.test(svc)) say('BACnet/SC ' + src + ' ' + info); }
   });

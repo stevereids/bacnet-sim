@@ -175,6 +175,7 @@ BACnet/SC drivers do) drops the connection if it cannot fetch that list. Check o
 | `heartbeatTimeout` | 300 | Seconds. A node that sends nothing for twice this long is disconnected (nodes send Heartbeat-Requests). |
 | `maxConnections` | 64 | Maximum number of simultaneous node connections. |
 | `traceTls` | false | Print every TLS handshake message to the console (`--sc-trace`). For deep troubleshooting only. |
+| `upgradeToken` | WebSocket | Value of the `Upgrade:` header in the hub's HTTP 101 answer. Default matches libwebsockets (`WebSocket`); set `websocket` to get the pre-1.3.1 behaviour. Troubleshooting only. |
 | `vmac`, `uuid` | "" | Hub VMAC (12 hex digits) and Device UUID. When empty, random values are created once and kept in `bacnet-sim-state-sc-identity.json` beside the state file. |
 
 ## What is implemented
@@ -198,3 +199,7 @@ Not yet implemented:
 * **Routing between the BACnet/IP side and the SC network.** Both sides see the simulated devices, but BACnet/IP devices and SC
   nodes do not see each other through the simulator.
 * A Network Port object describing the SC port.
+
+### Desigo CC driver log: `Port connection failed … ErrorCode = 146`
+
+146 is the BACnet error code HEADER_NOT_UNDERSTOOD. Certificate problems would show 152–165 (HTTP_*) or 166–179 (WEBSOCKET_*). If Desigo closes the connection 1–3 ms after the hub's HTTP 101 answer without sending Connect-Request, the Desigo stack rejected the 101 answer. From v1.3.1 the hub answers byte-for-byte like a libwebsockets hub (`Upgrade: WebSocket`).

@@ -339,7 +339,8 @@ class Hub {
     if (!protos.includes(HUB_PROTOCOL)) return bad('400 Bad Request', protos.includes(DC_PROTOCOL) ? 'direct connections are not supported (this is a hub)' : 'missing sub-protocol ' + HUB_PROTOCOL, protos.includes(DC_PROTOCOL) ? 'set this address as the node\'s primary hub URI, not as a direct-connect URI' : null);
     if (this.conns.size >= this.o.maxConnections) return bad('503 Service Unavailable', 'connection limit ' + this.o.maxConnections + ' reached');
     const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + WS_GUID).digest('base64');
-    const response = 'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\nSec-WebSocket-Protocol: ' + HUB_PROTOCOL + '\r\n\r\n';
+    // byte-for-byte the answer of libwebsockets, which most BACnet/SC stacks use ("Upgrade: WebSocket"): some nodes compare it exactly
+    const response = 'HTTP/1.1 101 Switching Protocols\r\nUpgrade: ' + (this.o.upgradeToken || 'WebSocket') + '\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\nSec-WebSocket-Protocol: ' + HUB_PROTOCOL + '\r\n\r\n';
     socket.write(response);
     const c = { ws: new WsConn(socket, this.o.maxBvlc + 64, rest), addr, subject, offered: off, request: req.text, response: response.trim(), upgradedAt: Date.now(), state: 'awaiting', vmac: null, uuid: null, since: null, rx: 0, tx: 0, maxNpdu: 1497, maxBvlc: 1600 };
     this.conns.add(c);
