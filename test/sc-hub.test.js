@@ -19,11 +19,11 @@ function start() {
   let out = ''; child.stdout.on('data', d => out += d); child.stderr.on('data', d => out += d);
   child.output = () => out;
   return new Promise((res, rej) => {
-    const t = setInterval(() => { if (/ready/.test(out)) { clearInterval(t); res(child); } if (child.exitCode !== null) { clearInterval(t); rej(new Error('exited early:\n' + out)); } }, 50);
+    const t = setInterval(() => { if (/\bready\b/.test(out)) { clearInterval(t); res(child); } if (child.exitCode !== null) { clearInterval(t); rej(new Error('exited early:\n' + out)); } }, 50);
     setTimeout(() => { clearInterval(t); rej(new Error('startup timeout:\n' + out)); }, 8000);
   });
 }
-const stop = c => new Promise(res => { c.once('exit', code => res(code)); c.kill('SIGINT'); });
+const stop = c => new Promise(res => { if (c.exitCode !== null) return res(c.exitCode); c.once('exit', code => res(code)); c.kill('SIGINT'); });
 const getJson = p => new Promise((res, rej) => http.get({ host: '127.0.0.1', port: HTTP, path: p }, r => { let t = ''; r.on('data', d => t += d); r.on('end', () => res(JSON.parse(t))); }).on('error', rej));
 
 // ---- a minimal BACnet/SC node (hub connector) for the tests
@@ -38,9 +38,11 @@ function node(name, { vmac, uuid, cert = true, proto = SC.HUB_PROTOCOL } = {}) {
   const opts = { host: '127.0.0.1', port: SCPORT, ca: fs.readFileSync(path.join(certs, 'ca.crt')), servername: 'localhost', minVersion: 'TLSv1.3' };
   if (cert) { opts.cert = fs.readFileSync(path.join(certs, name + '.crt')); opts.key = fs.readFileSync(path.join(certs, name + '.key')); }
   const me = { vmac: vmac || SC.randomVmac(), uuid: uuid || crypto.randomBytes(16), got: [], closed: false, id: 1 };
+  // half the nodes use the RFC 6455 section 1.3 sample key, whose answer is fixed in the RFC (independent of the module's own constant)
+  me.wsKey = Math.random() < 0.5 ? 'dGhlIHNhbXBsZSBub25jZQ==' : crypto.randomBytes(16).toString('base64');
   return new Promise((resolve, reject) => {
     const s = tls.connect(opts, () => {
-      s.write('GET /hub HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ' + crypto.randomBytes(16).toString('base64') + '\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: ' + proto + '\r\n\r\n');
+      s.write('GET /hub HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ' + me.wsKey + '\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: ' + proto + '\r\n\r\n');
     });
     let buf = Buffer.alloc(0), upgraded = false;
     s.on('data', d => {
@@ -49,6 +51,9 @@ function node(name, { vmac, uuid, cert = true, proto = SC.HUB_PROTOCOL } = {}) {
         const i = buf.indexOf('\r\n\r\n'); if (i < 0) return;
         const head = buf.slice(0, i).toString(); buf = buf.slice(i + 4);
         if (!/^HTTP\/1\.1 101/.test(head)) { me.httpStatus = head.split('\r\n')[0]; s.destroy(); return resolve(me); }
+        const acc = (/\r\nSec-WebSocket-Accept: *(\S+)/i.exec(head) || [])[1];
+        assert.strictEqual(acc, crypto.createHash('sha1').update(me.wsKey + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64'), 'Sec-WebSocket-Accept per RFC 6455');
+        if (me.wsKey === 'dGhlIHNhbXBsZSBub25jZQ==') assert.strictEqual(acc, 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=');
         assert.ok(new RegExp('Sec-WebSocket-Protocol: ' + SC.HUB_PROTOCOL.replace(/\./g, '\\.'), 'i').test(head));
         upgraded = true; resolve(me);
       }

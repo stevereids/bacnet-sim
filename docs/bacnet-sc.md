@@ -203,7 +203,7 @@ Not yet implemented:
 
 ### Desigo CC driver log: `Port connection failed … ErrorCode = 146`
 
-146 is the BACnet error code HEADER_NOT_UNDERSTOOD. Certificate problems would show 152–165 (HTTP_*) or 166–179 (WEBSOCKET_*). If Desigo closes the connection 1–3 ms after the hub's HTTP 101 answer without sending Connect-Request, the Desigo stack rejected the 101 answer. From v1.3.1 the hub answers byte-for-byte like a libwebsockets hub (`Upgrade: WebSocket`).
+146 is the BACnet error code HEADER_NOT_UNDERSTOOD. Certificate problems would show 152–165 (HTTP_*) or 166–179 (WEBSOCKET_*). If Desigo closes the connection 1–3 ms after the hub's HTTP 101 answer without sending Connect-Request, the Desigo stack rejected the 101 answer. Hub versions 1.2.0 to 1.3.2 had exactly this fault: a typo in the RFC 6455 constant made every `Sec-WebSocket-Accept` value wrong, so Desigo (correctly) refused the WebSocket. Fixed in v1.3.3; the test client in those versions shared the typo, so it didn't notice.
 
 ### Decrypting BACnet/SC captures in Wireshark
 

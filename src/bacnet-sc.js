@@ -92,7 +92,7 @@ function payloadError(m) {                                             // per-fu
 }
 
 // ------------------------------------------------------------------ WebSocket (server side only, RFC 6455)
-const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC11B85';
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'; // RFC 6455 section 1.3
 class WsConn {
   constructor(socket, maxMsg, initial) {
     this.socket = socket; this.max = maxMsg; this.buf = initial && initial.length ? Buffer.from(initial) : Buffer.alloc(0); this.frag = null; this.closed = false;
