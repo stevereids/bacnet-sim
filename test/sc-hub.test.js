@@ -8,7 +8,7 @@ const entry = path.resolve(__dirname, '..', process.env.ENTRY || 'src/main.js');
 const UDP = 47941, HTTP = 18941, SCPORT = 18443, NET = 1000;
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bacsim-sc-'));
 const cfgFile = path.join(dir, 'bacnet-sim.json');
-fs.writeFileSync(cfgFile, JSON.stringify({ udpPort: UDP, httpPort: HTTP, network: NET, bindAddress: '127.0.0.1', scHub: { enabled: true, port: SCPORT, bind: '127.0.0.1', heartbeatTimeout: 10 } }));
+fs.writeFileSync(cfgFile, JSON.stringify({ udpPort: UDP, httpPort: HTTP, network: NET, bindAddress: '127.0.0.1', scHub: { enabled: true, port: SCPORT, bind: '127.0.0.1', heartbeatTimeout: 10, keyLogFile: 'hub-keys.log' } }));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let n = 0; const ok = m => { n++; console.log('ok -', m); };
 const isExe = entry.endsWith('.exe') || !entry.endsWith('.js');
@@ -220,6 +220,12 @@ const rp = (inv, oid, pid) => B.apdu.confirmedReq(inv, 12, Buffer.concat([E.objI
       assert.strictEqual(t.status, 1); assert.ok(/\[FAIL\] Hub certificate trusted/.test(t.stdout), t.stdout);
       t = tc(['--sc-test', 'wss://localhost:' + SCPORT, '--sc-pfx', 'sc-certs/node-a.pfx', '--sc-pass', 'nope', '--sc-ca', 'sc-certs/ca.cer']);
       assert.ok(/wrong password/.test(t.stdout), t.stdout);
+      t = tc(['--sc-test', 'wss://localhost:' + SCPORT, '--sc-pfx', 'sc-certs/node-a.pfx', '--sc-pass', 'pw1', '--sc-ca', 'sc-certs/ca.cer', '--sc-no-read', '--sc-keylog', 'client-keys.log']);
+      const kl = f => fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), 'utf8') : '';
+      for (const f of ['client-keys.log', 'hub-keys.log']) assert.ok(/^CLIENT_TRAFFIC_SECRET_0 [0-9a-f]{64} [0-9a-f]+$/m.test(kl(f)) && /SERVER_HANDSHAKE_TRAFFIC_SECRET/.test(kl(f)), f + ': ' + kl(f).slice(0, 300));
+      const cr = kl('client-keys.log').split('\n').filter(l => l.startsWith('CLIENT_TRAFFIC_SECRET_0')).pop().split(' ')[1];
+      assert.ok(kl('hub-keys.log').includes(cr), 'hub and client key logs agree');
+      ok('TLS key log (keyLogFile / --sc-keylog) written by hub and test client in Wireshark format');
       ok('--sc-test node client: full run passes and writes a report; host-name mismatch, untrusted hub CA and wrong .pfx password reported');
     } else console.log('skip - --sc-test client tests (no openssl command)');
 

@@ -302,6 +302,7 @@ class Hub {
     };
     try { t = new tls.TLSSocket(pipe, { isServer: true, secureContext: this.ctx, requestCert: true, rejectUnauthorized: false, ALPNProtocols: ['http/1.1'], enableTrace: !!this.o.traceTls }); }
     catch (e) { this.fail(addr, 'TLS setup failed: ' + e.message); raw.destroy(); return; }
+    if (this.o.keyLog) t.on('keylog', line => { try { fs.appendFileSync(this.o.keyLog, line); } catch (e) {} });
     t.on('error', e => { info.tlsError = info.tlsError || e; });
     const hsTimer = setTimeout(() => { if (!info.secure) { info.timedOut = true; raw.destroy(); } }, 15000);
     t.on('secure', () => {
@@ -453,7 +454,7 @@ class Hub {
   status() {
     return {
       enabled: true, port: this.o.port, bind: this.o.bind, vmac: vmacStr(this.o.vmac), uuid: uuidStr(this.o.uuid), verifyPeers: !!this.o.verifyPeers, heartbeat: this.o.heartbeat,
-      since: new Date(this.started).toISOString(), stats: this.stats, certificate: this.cert, traceTls: !!this.o.traceTls,
+      since: new Date(this.started).toISOString(), stats: this.stats, certificate: this.cert, traceTls: !!this.o.traceTls, keyLog: this.o.keyLog || '',
       nodes: this.connected().map(c => ({ vmac: vmacStr(c.vmac), uuid: uuidStr(c.uuid), address: c.addr, certificate: c.subject, since: c.since, rx: c.rx, tx: c.tx, maxNpdu: c.maxNpdu })),
       recentFailures: this.failures.slice().reverse()
     };
@@ -519,6 +520,7 @@ async function testClient(o, B, out) {
   // ---- TLS
   const tl = await new Promise(res => {
     const s = tls.connect({ socket: tcp.s, servername: isIp ? undefined : host, secureContext: ctx, minVersion: 'TLSv1.3', ALPNProtocols: ['http/1.1'], rejectUnauthorized: false, checkServerIdentity: () => undefined });
+    if (o.keyLog) s.on('keylog', line => { try { fs.appendFileSync(o.keyLog, line); } catch (e) {} });
     const tm = setTimeout(() => { s.destroy(); res({ err: 'handshake timed out after ' + T + ' ms' }); }, T);
     s.once('secureConnect', () => { clearTimeout(tm); res({ s }); });
     s.once('error', e => { clearTimeout(tm); res({ err: (e.code ? e.code + ': ' : '') + e.message }); });

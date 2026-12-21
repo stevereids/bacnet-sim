@@ -7,7 +7,7 @@
 // Zero npm dependencies - only Node built-ins - so it bundles into one .exe.
 // ============================================================================
 const fs = require('fs'), path = require('path'), http = require('http'), dgram = require('dgram'), crypto = require('crypto');
-const VERSION = '1.3.1';
+const VERSION = '1.3.2';
 let isSea = false; try { isSea = require('node:sea').isSea(); } catch (e) { /* older Node or not a single-executable app */ }
 
 // Assets are embedded by build.js (__ASSETS__); when run from source they are read from this folder.
@@ -41,6 +41,7 @@ const DEFAULTS = {
     heartbeatTimeout: 300,            // s; a node silent for twice this long is disconnected
     maxConnections: 64,
     traceTls: false,                  // print every TLS handshake message to the console (deep troubleshooting)
+    keyLogFile: '',                   // write TLS session keys here (NSS key log format) for Wireshark decryption
     upgradeToken: 'WebSocket',        // value of the Upgrade header in the hub's HTTP 101 answer (troubleshooting only)
     vmac: '',                         // hub VMAC, 12 hex digits; empty = random, kept in the identity file
     uuid: ''                          // hub Device UUID; empty = random, kept in the identity file
@@ -65,6 +66,8 @@ BACnet/SC hub (see docs/bacnet-sc.md):
   --sc-hub               run the BACnet/SC hub (same as "scHub": {"enabled": true} in the settings file)
   --sc-port <n>          hub TCP port (default ${DEFAULTS.scHub.port})
   --sc-trace             print every TLS handshake message of the hub to the console (troubleshooting)
+  --sc-keylog <file>     write the TLS session keys to <file> so Wireshark can decrypt BACnet/SC traffic
+                         (also works with --sc-test; the SSLKEYLOGFILE environment variable does the same)
   --sc-make-certs        create a lab CA and the hub certificate in the certDir folder, then exit
   --sc-names <list>      extra host names / IP addresses for the hub certificate (with --sc-make-certs)
   --sc-sign-csr <file>   sign a certificate request (.csr, e.g. from Desigo CC) with the lab CA, then exit
@@ -80,7 +83,8 @@ BACnet/SC node test client (connects to a hub, reports every step, writes sc-tes
   --sc-no-read           skip ReadProperty of the devices found
   --sc-ip <address>      connect to this IP address instead of looking up the URI's host name
 `;
-const VALUE_FLAGS = ['config', 'udp-port', 'bind', 'broadcast', 'network', 'http-port', 'http-bind', 'state', 'allow-host', 'sc-port', 'sc-names', 'sc-sign-csr', 'sc-make-node', 'sc-test', 'sc-pfx', 'sc-pass', 'sc-cert', 'sc-key', 'sc-ca', 'sc-ip'];
+function keyLogPath() { const v = (typeof args !== 'undefined' && args['sc-keylog']) || process.env.SSLKEYLOGFILE; return v ? require('path').resolve(String(v)) : ''; }
+const VALUE_FLAGS = ['config', 'udp-port', 'bind', 'broadcast', 'network', 'http-port', 'http-bind', 'state', 'allow-host', 'sc-port', 'sc-names', 'sc-sign-csr', 'sc-make-node', 'sc-test', 'sc-pfx', 'sc-pass', 'sc-cert', 'sc-key', 'sc-ca', 'sc-ip', 'sc-keylog'];
 function parseArgs(argv) {                                      // tolerant: ignores anything that is not a --flag (the exe path may appear in argv)
   const o = {};
   for (let i = 1; i < argv.length; i++) {
@@ -122,7 +126,7 @@ if (args['sc-test']) {
     let pass = args['sc-pass'] !== undefined ? args['sc-pass'] : process.env.BACNET_SC_PASS;
     if (pass === undefined && args['sc-pfx']) pass = await ask('Password for ' + args['sc-pfx'] + ' (Enter if none): ');
     const o = { url: args['sc-test'], pfx: args['sc-pfx'] ? file(args['sc-pfx']) : undefined, cert: args['sc-cert'] ? file(args['sc-cert']) : undefined, key: args['sc-key'] ? file(args['sc-key']) : undefined,
-      passphrase: pass, ca: caPem, insecure: !!args['sc-insecure'], read: !args['sc-no-read'], ip: args['sc-ip'], saveDir: process.cwd() };
+      passphrase: pass, ca: caPem, insecure: !!args['sc-insecure'], read: !args['sc-no-read'], ip: args['sc-ip'], saveDir: process.cwd(), keyLog: keyLogPath() };
     const r = await sc.exports.testClient(o, cod.exports, l => console.log(l));
     const stamp2 = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
     const out = path.resolve(process.cwd(), 'sc-test-' + stamp2 + '.txt');
@@ -163,6 +167,7 @@ cfg.scHub = Object.assign({}, cfg.scHub);
 if (args['sc-hub']) cfg.scHub.enabled = true;
 if (args['sc-port']) cfg.scHub.port = Number(args['sc-port']);
 if (args['sc-trace']) cfg.scHub.traceTls = true;
+if (keyLogPath()) cfg.scHub.keyLogFile = keyLogPath();
 const forceNetwork = args.network !== undefined;
 if (forceNetwork) cfg.network = Number(args.network);
 const isPort = (n, lo) => Number.isInteger(n) && n >= lo && n <= 65535;
@@ -303,7 +308,7 @@ function startSc() {
   } else creds = { cert: fs.readFileSync(files.certFile), key: fs.readFileSync(files.keyFile) };
   const { vmac, uuid } = scIdentity();
   hub = new SC.Hub(Object.assign(creds, { port: h.port, bind: h.bind, ca, passphrase: h.keyPassphrase,
-    verifyPeers: h.verifyPeers !== false, traceTls: !!h.traceTls, upgradeToken: String(h.upgradeToken || 'WebSocket'), heartbeat: Number(h.heartbeatTimeout), maxConnections: Number(h.maxConnections) || 64, vmac, uuid }), {
+    verifyPeers: h.verifyPeers !== false, traceTls: !!h.traceTls, keyLog: h.keyLogFile ? require('path').resolve(String(h.keyLogFile)) : '', upgradeToken: String(h.upgradeToken || 'WebSocket'), heartbeat: Number(h.heartbeatTimeout), maxConnections: Number(h.maxConnections) || 64, vmac, uuid }), {
     npdu: (from, npdu, bcast) => { try { run({ payload: npdu, ip: 'SC', port: from, bcast }); } catch (e) { console.error(stamp(), 'dropped SC message from ' + from + ': ' + e.message); } },
     log: (dir, svc, src, dst, info) => { try { run({ topic: 'log', dir, svc, src, dst, info }); } catch (e) { /* ignore */ } if (!cfg.verbose && /Connect|Disconnect|SC-Connection/.test(svc)) say('BACnet/SC ' + src + ' ' + info); }
   });
@@ -366,6 +371,7 @@ function ready() {
     say('  BACnet/SC    hub wss://' + (cfg.scHub.bind === '0.0.0.0' ? require('os').hostname() : cfg.scHub.bind) + ':' + st.port + '   VMAC ' + st.vmac + '   UUID ' + st.uuid + (st.verifyPeers ? '' : '   (peer certificates NOT verified)'));
     if (c) {
       say('               certificate "' + c.subject + '" from "' + c.issuer + '", valid to ' + c.validTo.slice(0, 10) + ', names: ' + c.names.join(', '));
+      if (st.keyLog) console.error(stamp(), 'warning: TLS session keys are being written to ' + st.keyLog + ' - anyone with this file can decrypt the BACnet/SC traffic; turn it off when finished');
       if (c.crl && c.crl.length) say('               revocation list (CRL) at ' + c.crl.join(' , '));
       if (Date.parse(c.validTo) < Date.now() || Date.parse(c.validFrom) > Date.now()) console.error(stamp(), 'warning: the BACnet/SC hub certificate is not valid now (' + c.validFrom.slice(0, 10) + ' to ' + c.validTo.slice(0, 10) + ')');
     }
