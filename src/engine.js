@@ -485,11 +485,56 @@ function learnIAm(c, a) {
 }
 
 // --- AcknowledgeAlarm / GetEventInformation
+// transition index of an event state: 0 to-offnormal (offnormal, high-limit, low-limit, life-safety alarm...), 1 to-fault, 2 to-normal
+const transOf = st => st === 0 ? 2 : st === 1 ? 1 : 0;
+const TRANS_NAME = ['to-offnormal', 'to-fault', 'to-normal'];
+function readTimeStamp(r) {                              // BACnetTimeStamp inside an already-read opening tag; returns ms (local time) or null
+  const t = r.tag(); let ms = null;
+  if (t.ctx && t.num === 2 && t.open) {
+    const d = r.app(), tm = r.app(); const e = r.tag(); if (!e.close) throw new B.Err('reject', 4);
+    if (d.t === 'date' && tm.t === 'time' && d.v[0] !== 255 && d.v[1] <= 12 && d.v[2] <= 31 && tm.v[0] !== 255) {
+      const hs = tm.v[3] === 255 ? 0 : tm.v[3];
+      ms = new Date(1900 + d.v[0], d.v[1] - 1, d.v[2], tm.v[0], tm.v[1] === 255 ? 0 : tm.v[1], tm.v[2] === 255 ? 0 : tm.v[2], hs * 10).getTime();
+    }
+  } else if (t.ctx) r.raw(t.len);                         // time [0] or sequence number [1]: not compared
+  else throw new B.Err('reject', 4);
+  const c = r.tag(); if (!c.close) throw new B.Err('reject', 4);
+  return ms;
+}
 function doAckAlarm(dev, c, a) {
+  // AcknowledgeAlarm-Request: acknowledgingProcessIdentifier [0], eventObjectIdentifier [1], eventStateAcknowledged [2],
+  // timeStamp [3], acknowledgmentSource [4], timeOfAcknowledgment [5]
   const r = new B.Reader(a.data); ctxUint(0, r); const oid = ctxOid(1, r), st = ctxUint(2, r);
+  let ts = null, source = '';
+  let t = r.tag(); if (!(t.ctx && t.num === 3 && t.open)) throw new B.Err('reject', 5); ts = readTimeStamp(r);
+  if (!r.eof()) { t = r.tag(); if (t.ctx && t.num === 4) { const v = r.raw(t.len); source = v.slice(1).toString(v[0] === 0 ? 'utf8' : 'latin1'); } }
   const o = findObj(dev, oid); if (!o) throw new B.Err('error', 1, 31); if (!o.ev) throw new B.Err('error', 2, 37);
-  o.ev.ack[st === 0 ? 2 : st === 1 ? 1 : 0] = true; S.dirty = true;
-  return { apdu: B.apdu.simpleAck(a.invoke, 0), info: key(o) + ' acknowledged ' + (STATE_NAME[st] || st) };
+  if (st > 4) throw new B.Err('error', 5, 73);                                     // not a state these objects can be in
+  const idx = transOf(st), ev = o.ev, what = TRANS_NAME[idx] + ' (' + (STATE_NAME[st] || st) + ')';
+  if (!ev.ack[idx]) {
+    // the acknowledgement must be for the latest transition of that kind, not an older one
+    if (ts !== null && ev.ts[idx] && ts < Math.floor(ev.ts[idx] / 1000) * 1000) throw new B.Err('error', 5, 14);   // services, invalid-time-stamp (whole seconds: clients may drop hundredths)
+    ev.ack[idx] = true; S.dirty = true;
+  } else if (transOf(ev.state) !== idx) throw new B.Err('error', 5, 73);                         // services, invalid-event-state
+  // already acknowledged but still current: acknowledge again (no change) and repeat the acknowledgement notification
+  return { apdu: B.apdu.simpleAck(a.invoke, 0), info: key(o) + ' acknowledged ' + what + (source ? ' by ' + source : ''),
+    after: () => raiseAck(dev, o, st, idx, source) };                    // runs after the SimpleACK has been sent
+}
+// ACK_NOTIFICATION (135 clause 13.5 / 13.8): sent to every recipient of the acknowledged transition; time stamp = that transition's
+// time stamp, toState = the acknowledged state; ackRequired, fromState and eventValues are left out
+function raiseAck(dev, o, st, idx, source) {
+  const nc = ncOf(dev, o); if (!nc) { log('SYS', 'EventNotification', key(o), '', 'notification class ' + o.ncls + ' does not exist - no acknowledgement notification'); return; }
+  const now = new Date(), wd = (now.getDay() + 6) % 7, sec = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
+  const ts = a => (a[0] === 255 ? 0 : a[0]) * 3600 + (a[1] === 255 ? 0 : a[1]) * 60 + (a[2] === 255 ? 0 : a[2]);
+  const text = key(o) + ' ' + o.name + ': ' + (STATE_NAME[st] || st) + ' acknowledged' + (source ? ' by ' + source : '');
+  const body = proc => Buffer.concat([E.uint(proc, 0), E.objId(8, dev.inst, 1), E.objId(OT[o.t], o.i, 2), E.open(3), tsChoice(o.ev.ts[idx]), E.close(3), E.uint(nc.nc, 4),
+    E.uint(nc.prio[idx], 5), E.enum(evTypeOf(o), 6), E.str(text, 7), E.enum(2, 8), E.enum(st, 11)]);
+  let n = 0;
+  for (const d of nc.rcpt) {
+    if (!d.trans[idx] || !d.days[wd] || sec < ts(d.from) || sec > ts(d.to) + 1) continue;
+    n++; deliver(dev, d, body(d.proc), key(o) + ' ack');
+  }
+  log('SYS', 'EventNotification', key(o), 'class ' + nc.nc, 'acknowledgement of ' + TRANS_NAME[idx] + ': ' + n + ' of ' + nc.rcpt.length + ' recipients selected');
 }
 function doGetEventInfo(dev, c, a) {
   const r = new B.Reader(a.data); let last = null;
@@ -579,7 +624,7 @@ function confirmed(c, a, dev) {
     const res = fn(dev, c, a);
     log('RX', name, src, dst, res.info);
     reply(dev, c, res.apdu, name + '-ACK', res.info);
-    if (res.after) res.after();
+    if (res.after) try { res.after(); } catch (e) { node.warn(e.stack || e.message); }   // the reply has gone: never send a second one
   } catch (e) {
     let apdu, kind;
     if (e instanceof B.Err) {
@@ -976,6 +1021,7 @@ function xoInit(o) {
   if (o.t === 'CAL') xoTick(null, o, Date.now(), 0);
 }
 const mkXO = (t, i) => { const o = { t, i }; xoInit(o); return o; };
+const evTypeOf = o => isOOR(o) ? 5 : 1;                                         // OUT_OF_RANGE or CHANGE_OF_STATE
 const isOOR = o => o.t === 'AI' || (o.t === 'EE' && o.etype === 5);         // out-of-range (limits) rather than change-of-state detection
 const refOf = s => { const m = /^([A-Z]+):(\d+)$/.exec(String(s || '')); return m && OT[m[1]] !== undefined ? { type: OT[m[1]], inst: Number(m[2]) } : null; };
 const encObjRef = (s, c) => { const r = refOf(s); return r ? E.objId(r.type, r.inst, c) : E.objId(0, 4194303, c); };   // BACnetDeviceObjectReference with only the object identifier [1]

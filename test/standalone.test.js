@@ -74,13 +74,53 @@ const rp = (inv, oid, pid) => B.apdu.confirmedReq(inv, 12, Buffer.concat([E.objI
     assert.strictEqual((await web('GET', '/')).status, 302); ok('hardening: 415 non-JSON POST, 400 bad JSON, 404, 403 foreign Host header, / redirect');
 
     // --- alarm over the real network: recipient = this test client's UDP address
-    r = await web('POST', '/bacnet-sim/api/nc-config', { deviceInstance: 1001, instance: 1, recipients: [{ address: '127.0.0.1:' + c.port, process: 42 }] }); assert.strictEqual(r.status, 200);
+    r = await web('POST', '/bacnet-sim/api/nc-config', { deviceInstance: 1001, instance: 1, ackRequired: [true, true, true], recipients: [{ address: '127.0.0.1:' + c.port, process: 42 }] }); assert.strictEqual(r.status, 200);
     r = await web('POST', '/bacnet-sim/api/alarm-config', { deviceInstance: 1001, object: 'AI:5', enabled: true, highLimit: 10, lowLimit: 0, deadband: 1 }); assert.strictEqual(r.status, 200);
     await web('POST', '/bacnet-sim/api/override', { deviceInstance: 1001, object: 'AI:5', value: 50 });
     const ev = parse(await c.wait(m => { const p = parse(m); return p.a && p.a.type === 0 && p.a.svc === 2; }));
     assert.strictEqual(ev.f.snet, NET); assert.strictEqual(ev.f.sadr[0], 1); const inv = ev.a.invoke;
     c.send(B.frame(B.apdu.simpleAck(inv, 2))); await sleep(200);
     ok('ConfirmedEventNotification delivered over UDP from virtual device (invoke ' + inv + '), acknowledged');
+
+    // --- AcknowledgeAlarm from the operator workstation -> SimpleACK, then an ACK_NOTIFICATION to the recipients
+    const tsOf = d => { const i = d.indexOf(0x3E); return d.slice(i + 1, d.indexOf(0x3F, i)); };   // BACnetTimeStamp inside [3]
+    const offTs = tsOf(ev.a.data);
+    const ackReq = (inv, state, tsRaw) => to(1, B.apdu.confirmedReq(inv, 0, Buffer.concat([E.uint(42, 0), E.objId(0, 5, 1), E.enum(state, 2), E.open(3), tsRaw, E.close(3),
+      E.str('Test operator', 4), E.open(5), tsRaw, E.close(5)])));
+    const isEv = m => { const p = parse(m); return p.a && p.a.type === 0 && p.a.svc === 2; };
+    const has = (d, ...b) => d.includes(Buffer.from(b));
+    const ackedTrans = async inv => { c.send(to(1, rp(inv, [0, 5], 0))); const x = parse(await c.wait(m => { const p = parse(m); return p.a && p.a.type === 3 && p.a.invoke === inv; })); return x.a.data.slice(-2)[0] >> 5; };
+    assert.strictEqual(await ackedTrans(60), 0b011, 'to-offnormal unacknowledged before the ack');
+    c.send(ackReq(61, 3, offTs));
+    let sa = parse(await c.wait(m => { const p = parse(m); return p.a && p.a.invoke === 61 && p.a.type >= 2; }));
+    assert.strictEqual(sa.a.type, 2, 'SimpleACK'); assert.strictEqual(sa.a.svc, 0);
+    let an = parse(await c.wait(isEv)); c.send(B.frame(B.apdu.simpleAck(an.a.invoke, 2)));
+    assert.ok(has(an.a.data, 0x89, 0x02), 'notifyType ACK_NOTIFICATION'); assert.ok(has(an.a.data, 0xB9, 0x03), 'toState high-limit');
+    assert.ok(tsOf(an.a.data).equals(offTs), 'time stamp of the acknowledged transition'); assert.ok(!has(an.a.data, 0xAE), 'no fromState/eventValues');
+    assert.ok(an.a.data.includes('Test operator'));
+    assert.strictEqual(await ackedTrans(62), 0b111, 'all transitions acknowledged');
+    ok('AcknowledgeAlarm -> SimpleACK, Acked_Transitions updated, ACK_NOTIFICATION (time stamp of the transition, toState) sent to the recipient');
+
+    // return to normal (ack required for to-normal here), then the operator's "reset"
+    await sleep(1100);                                               // a later second than the offnormal transition
+    await web('POST', '/bacnet-sim/api/override', { deviceInstance: 1001, object: 'AI:5', value: 5 });
+    const nev = parse(await c.wait(isEv)); c.send(B.frame(B.apdu.simpleAck(nev.a.invoke, 2)));
+    assert.ok(has(nev.a.data, 0xB9, 0x00), 'to-normal notification'); assert.ok(has(nev.a.data, 0x99, 0x01), 'ack required');
+    assert.strictEqual(await ackedTrans(63), 0b110, 'to-normal unacknowledged');
+    c.send(ackReq(64, 3, offTs));                                    // offnormal is acknowledged and no longer current
+    let er = parse(await c.wait(m => { const p = parse(m); return p.a && p.a.invoke === 64; }));
+    assert.strictEqual(er.a.type, 5); assert.ok(has(er.a.data, 0x91, 0x05, 0x91, 0x49), 'services / invalid-event-state');
+    c.send(ackReq(65, 0, offTs));                                    // to-normal with the older (offnormal) time stamp
+    er = parse(await c.wait(m => { const p = parse(m); return p.a && p.a.invoke === 65; }));
+    assert.strictEqual(er.a.type, 5); assert.ok(has(er.a.data, 0x91, 0x05, 0x91, 0x0E), 'services / invalid-time-stamp');
+    c.send(ackReq(66, 0, tsOf(nev.a.data)));
+    sa = parse(await c.wait(m => { const p = parse(m); return p.a && p.a.invoke === 66; })); assert.strictEqual(sa.a.type, 2);
+    an = parse(await c.wait(isEv)); c.send(B.frame(B.apdu.simpleAck(an.a.invoke, 2)));
+    assert.ok(has(an.a.data, 0x89, 0x02) && has(an.a.data, 0xB9, 0x00)); assert.strictEqual(await ackedTrans(67), 0b111);
+    c.send(to(1, B.apdu.confirmedReq(68, 29, Buffer.alloc(0))));
+    const gei = parse(await c.wait(m => { const p = parse(m); return p.a && p.a.invoke === 68; }));
+    assert.ok(!gei.a.data.includes(Buffer.from([0x0C, 0x00, 0x00, 0x00, 0x05])), 'AI:5 no longer in GetEventInformation');
+    ok('return to normal: to-normal notification, ack (reset) -> ACK_NOTIFICATION; wrong state / older time stamp refused; GetEventInformation clear');
 
     // --- foreign device registration over UDP
     c.send(B.bvlc(0x05, Buffer.from([0, 60])));
