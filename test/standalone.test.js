@@ -127,6 +127,25 @@ const rp = (inv, oid, pid) => B.apdu.confirmedReq(inv, 12, Buffer.concat([E.objI
     const res = await c.wait(m => m.b[0] === 0x81 && m.b[1] === 0x00); assert.strictEqual(res.b.readUInt16BE(4), 0);
     assert.strictEqual((await web('GET', '/bacnet-sim/api/fdt')).json.length, 1); ok('Register-Foreign-Device -> BVLC-Result success, FDT listed');
 
+    // --- extra trend logs and schedules: add (next free instance), BACnet sees them, delete; device counts
+    r = await web('POST', '/bacnet-sim/api/object-add', { deviceInstance: 1001, type: 'trendLog' }); assert.strictEqual(r.json.object, 'TL:2', r.text);
+    r = await web('POST', '/bacnet-sim/api/object-add', { deviceInstance: 1001, type: 'schedule' }); assert.strictEqual(r.json.object, 'SCH:2', r.text);
+    r = await web('POST', '/bacnet-sim/api/object-add', { deviceInstance: 1001, type: 'trendLog', instance: 7 }); assert.strictEqual(r.json.object, 'TL:7');
+    assert.strictEqual((await web('POST', '/bacnet-sim/api/object-add', { deviceInstance: 1001, type: 'trendLog', instance: 7 })).status, 400);
+    r = await web('GET', '/bacnet-sim/api/trend?device=1001&instance=2'); assert.ok(r.json.source, 'new trend log logs a point: ' + r.text);
+    r = await web('GET', '/bacnet-sim/api/schedule?device=1001&instance=2'); assert.strictEqual(r.status, 200, r.text);
+    c.send(to(1, rp(70, [20, 7], 77))); let x = parse(await c.wait(m => { const p = parse(m); return p.a && p.a.invoke === 70; })); assert.strictEqual(x.a.type, 3); assert.ok(x.a.data.includes('TrendLog_7'));
+    c.send(to(1, rp(71, [17, 2], 77))); x = parse(await c.wait(m => { const p = parse(m); return p.a && p.a.invoke === 71; })); assert.strictEqual(x.a.type, 3); assert.ok(x.a.data.includes('Schedule_2'));
+    r = await web('POST', '/bacnet-sim/api/object-delete', { deviceInstance: 1001, object: 'TL:7' }); assert.strictEqual(r.status, 200);
+    c.send(to(1, rp(72, [20, 7], 77))); x = parse(await c.wait(m => { const p = parse(m); return p.a && p.a.invoke === 72; })); assert.strictEqual(x.a.type, 5, 'deleted trend log is unknown');
+    assert.strictEqual((await web('POST', '/bacnet-sim/api/object-delete', { deviceInstance: 1001, object: 'TL:7' })).status, 400);
+    await web('POST', '/bacnet-sim/api/object-delete', { deviceInstance: 1001, object: 'SCH:1' });
+    r = await web('POST', '/bacnet-sim/api/device', { deviceInstance: 3333, deviceName: 'Counts', objects: { analogInputs: 3, trendLogs: 3, schedules: 0 } }); assert.strictEqual(r.status, 200, r.text);
+    r = await web('GET', '/bacnet-sim/api/objects?device=3333'); const ks = r.json.map(o => o.k);
+    assert.deepStrictEqual(ks.filter(k => /^TL:/.test(k)), ['TL:1', 'TL:2', 'TL:3']); assert.ok(!ks.some(k => /^SCH:/.test(k)));
+    const srcs = []; for (const i of [1, 2, 3]) srcs.push((await web('GET', '/bacnet-sim/api/trend?device=3333&instance=' + i)).json.source); assert.deepStrictEqual(srcs, ['AI:1', 'AI:2', 'AI:3']);
+    ok('trend logs and schedules: add with next free instance, read over BACnet, delete; device created with 3 trend logs (different points) and no schedule');
+
     // --- persistence across a clean shutdown
     await web('POST', '/bacnet-sim/api/device', { deviceInstance: 2222, deviceName: 'Persist me', objects: { analogInputs: 1 } });
     const code = await stop(srv); assert.strictEqual(code, 0, 'exit code 0 on SIGINT');
@@ -135,7 +154,9 @@ const rp = (inv, oid, pid) => B.apdu.confirmedReq(inv, 12, Buffer.concat([E.objI
     c.s.close();
 
     srv = await start();
-    r = await web('GET', '/bacnet-sim/api/state'); assert.strictEqual(r.json.devices.length, 4);
+    r = await web('GET', '/bacnet-sim/api/state'); assert.strictEqual(r.json.devices.length, 5);
+    r = await web('GET', '/bacnet-sim/api/objects?device=1001'); const k2 = r.json.map(o => o.k);
+    assert.ok(k2.includes('TL:2') && k2.includes('SCH:2') && !k2.includes('TL:7') && !k2.includes('SCH:1'), 'added/deleted trend logs and schedules kept; deleted SCH:1 not re-created: ' + k2.filter(k => /TL|SCH/.test(k)));
     r = await web('GET', '/bacnet-sim/api/alarm?device=1001&object=AI:5'); assert.strictEqual(r.json.enabled, true); assert.strictEqual(r.json.highLimit, 10);
     r = await web('GET', '/bacnet-sim/api/nc?device=1001'); assert.strictEqual(r.json[0].recipients[0].process, 42); ok('state, alarm config and recipients restored after restart');
     await stop(srv);

@@ -45,7 +45,7 @@ th{font-size:12px;color:var(--mut);font-weight:600;background:var(--head)}tr.cur
 <main>
 <section class="card" id="p-dev" data-t="Devices"><h3>Devices</h3><div class="body">
  <div class="scroll" id="devs"></div>
- <div class="row"><b>Add device:</b> instance <input id="ni" class="n" value="1010"> name <input id="nn" value="New device"> AI <input id="cAI" class="n" value="10"> AO <input id="cAO" class="n" value="5"> AV <input id="cAV" class="n" value="10"> BI <input id="cBI" class="n" value="10"> BO <input id="cBO" class="n" value="5"> BV <input id="cBV" class="n" value="10"> <button onclick="addDev()">Add device</button></div>
+ <div class="row"><b>Add device:</b> instance <input id="ni" class="n" value="1010"> name <input id="nn" value="New device"> AI <input id="cAI" class="n" value="10"> AO <input id="cAO" class="n" value="5"> AV <input id="cAV" class="n" value="10"> BI <input id="cBI" class="n" value="10"> BO <input id="cBO" class="n" value="5"> BV <input id="cBV" class="n" value="10"> trend logs <input id="cTL" class="n" value="1"> schedules <input id="cSCH" class="n" value="1"> <button onclick="addDev()">Add device</button></div>
  <div class="row">Virtual network <input id="net" class="n"> <button onclick="post('network',{network:Number(document.getElementById('net').value)})">Set</button> <label><input type="checkbox" id="lwi" onchange="post('network',{localWhoIs:this.checked})"> answer plain (un-routed) Who-Is</label>
   &nbsp; I-Am mode <select id="mode" onchange="post('mode',{iAmMode:this.value})"><option>unicast</option><option>broadcast</option></select></div>
  <p class="mut" style="margin:6px 0 0">Object values, simulation modes, out-of-service / fault / alarm flags and overrides are on the <a href="sim" id="simlink2">Simulation settings</a> page.</p>
@@ -56,13 +56,13 @@ th{font-size:12px;color:var(--mut);font-weight:600;background:var(--head)}tr.cur
 </div></section>
 <section class="card" id="p-nc" data-t="Notification classes"><h3>Notification classes</h3><div class="body"><div id="ncs"></div></div></section>
 <section class="card" id="p-tl" data-t="Trend log"><h3>Trend log</h3><div class="body">
- <div class="row">Instance <input id="tli" class="n" value="1"> <button onclick="loadTL(true)">Load</button> <button onclick="clearTL()">Clear buffer</button> <span id="tlstate"></span></div>
+ <div class="row">Trend log <select id="tli" onchange="loadTL(true)"></select> <button onclick="loadTL(true)">Load</button> <button onclick="clearTL()">Clear buffer</button> <button onclick="addObjOf('trendLog')">Add trend log</button> <button onclick="delObjOf('TL')">Delete</button> <span id="tlstate"></span></div>
  <div class="row" id="tlf" style="display:none"><label><input type="checkbox" id="tl_en"> logging enabled</label> source <input id="tl_src" class="n" placeholder="AI:1"> type <select id="tl_lt"><option>polled</option><option>cov</option></select> interval s <input id="tl_iv" class="n"> buffer <input id="tl_bs" class="n"> <label><input type="checkbox" id="tl_sf"> stop when full</label> <button class="pri" onclick="saveTL()">Save</button></div>
  <div class="row" id="tlf2" style="display:none"><label><input type="checkbox" id="tl_ne"> buffer-ready notification</label> every <input id="tl_th" class="n"> records (0 = off) notification class <input id="tl_nc" class="n"> <span id="tlnote" class="mut"></span></div>
  <div id="tlrec" class="scroll"></div>
 </div></section>
 <section class="card" id="p-sch" data-t="Schedule"><h3>Schedule</h3><div class="body">
- <div class="row">Instance <input id="sci" class="n" value="1"> <button onclick="loadSC()">Load</button> <span id="scstate"></span></div>
+ <div class="row">Schedule <select id="sci" onchange="loadSC()"></select> <button onclick="loadSC()">Load</button> <button onclick="addObjOf('schedule')">Add schedule</button> <button onclick="delObjOf('SCH')">Delete</button> <span id="scstate"></span></div>
  <div class="row" id="scf" style="display:none">default value <input id="sc_df" class="n"> value type <select id="sc_vt"><option>real</option><option>enumerated</option><option>unsigned</option><option>boolean</option></select> priority <input id="sc_pr" class="n"> targets <input id="sc_tg" placeholder="BO:1, AO:2"> effective from <input id="sc_f" class="n" placeholder="YYYY-MM-DD"> to <input id="sc_t" class="n" placeholder="YYYY-MM-DD"> <label><input type="checkbox" id="sc_oos"> out of service</label></div>
  <div class="row" id="scw" style="display:none;align-items:flex-start"><div style="flex:1;min-width:300px">Weekly schedule: a list of time/value entries for each day.<br><textarea id="sc_wk" rows="9"></textarea></div><div style="flex:1;min-width:300px">Exception schedule: special events that override the weekly schedule on the days they match (priority 1 is highest).<br><textarea id="sc_ex" rows="9" placeholder='[{"date":"*-12-25","priority":5,"times":[{"time":"00:00","value":0}]},
  {"calendar":"CAL:1","times":[{"time":"08:00","value":1},{"time":"12:00","value":null}]}]'></textarea></div><div><br><button class="pri" onclick="saveSC()">Save</button></div></div>
@@ -72,7 +72,7 @@ th{font-size:12px;color:var(--mut);font-weight:600;background:var(--head)}tr.cur
  <div class="row">Object <input id="xk" class="n" placeholder="LP:1"> <button onclick="xLoad()">Load</button> <span id="xstate"></span></div>
  <div class="row" id="xf" style="display:none;align-items:flex-start"><div style="flex:1;min-width:300px">Settable fields (JSON; remove the ones you do not want to change):<br><textarea id="xj" rows="10"></textarea></div><div><br><button class="pri" onclick="xSave()">Save</button></div></div>
 </div></section>
-<section class="card" id="p-sc" data-t="BACnet/SC hub" hidden><h3>BACnet/SC hub</h3><div class="body"><div id="schub"></div></div></section>
+<section class="card" id="p-sc" data-t="BACnet/SC" hidden><h3 id="schead">BACnet/SC hub</h3><div class="body"><div id="schub"></div></div></section>
 </main>
 <div id="logd"><div id="logbar" onclick="logToggle(event)"><b>Protocol log</b><span id="lastlog"></span><span class="sp"></span>
  <span class="ctl" onclick="event.stopPropagation()"><input id="lfilt" type="search" placeholder="Filter (service, address, text)" style="width:240px"><label class="mut"><input type="checkbox" id="lpause"> pause</label><button onclick="logBig()" id="lbig">Taller</button></span>
@@ -110,7 +110,7 @@ function loadLog(){if(logOpen()&&document.getElementById('lpause').checked)retur
  document.getElementById('lastlog').textContent=e?e.ts.slice(11,19)+'  '+e.dir+'  '+e.svc+'  '+e.src+' \u2192 '+e.dst+'  '+String(e.info).split('\n')[0]:'';
  if(!logOpen())return;var s=window.getSelection&&window.getSelection();if(s&&s.toString()&&document.getElementById('log').contains(s.anchorNode))return;logRows=l;drawLog()})}
 /* ---- devices */
-function addDev(){var v=function(i){return Number(document.getElementById(i).value)};post('device',{deviceInstance:v('ni'),deviceName:document.getElementById('nn').value,objects:{analogInputs:v('cAI'),analogOutputs:v('cAO'),analogValues:v('cAV'),binaryInputs:v('cBI'),binaryOutputs:v('cBO'),binaryValues:v('cBV')}})}
+function addDev(){var v=function(i){return Number(document.getElementById(i).value)};post('device',{deviceInstance:v('ni'),deviceName:document.getElementById('nn').value,objects:{analogInputs:v('cAI'),analogOutputs:v('cAO'),analogValues:v('cAV'),binaryInputs:v('cBI'),binaryOutputs:v('cBO'),binaryValues:v('cBV'),trendLogs:v('cTL'),schedules:v('cSCH')}})}
 function delDev(i){if(confirm('Delete device '+i+'?'))post('device-delete',{deviceInstance:i})}
 function cloneDev(i){var n=prompt('New device instance?');if(n)post('device-clone',{deviceInstance:i,newInstance:Number(n)})}
 function sel(i){cur=i;try{localStorage.setItem('bacsim-dev',String(i))}catch(e){}refresh()}
@@ -129,13 +129,25 @@ function loadNC(){if(cur===null||ui.hide['p-nc']||ui.closed['p-nc']||(document.a
 function refresh(){loadNC();
  get('state').then(function(s){if(!s||!s.devices)return;
   if(cur===null&&s.devices.length){var want=null;try{want=Number(localStorage.getItem('bacsim-dev'))}catch(e){}cur=s.devices.some(function(d){return d.inst===want})?want:s.devices[0].inst}
-  document.getElementById('xdev').textContent=cur;
+  document.getElementById('xdev').textContent=cur;if(tsDev!==cur&&cur!==null)fillTS();
   var st=document.getElementById('stats');st.textContent='UDP '+s.port+' \u00B7 rx '+s.stats.rx+' \u00B7 tx '+s.stats.tx+' \u00B7 COV '+s.subs+' \u00B7 FD '+s.fd.count+(s.fd.enabled?'':' (off)')+' \u00B7 err '+s.stats.errors;
   st.title='UDP port '+s.port+', virtual network '+s.network+', packets received '+s.stats.rx+', sent '+s.stats.tx+', COV subscriptions '+s.subs+', foreign devices '+s.fd.count+(s.fd.enabled?'':' (BBMD off)')+', errors '+s.stats.errors;
   document.getElementById('mode').value=s.iAmMode;if(document.activeElement.id!=='net')document.getElementById('net').value=s.network;document.getElementById('lwi').checked=s.localWhoIs;
   var ds=document.getElementById('devsel'),opts=s.devices.map(function(d){return '<option value="'+d.inst+'">'+d.inst+' '+esc(d.name)+'</option>'}).join('');if(ds.getAttribute('data-o')!==opts){ds.innerHTML=opts;ds.setAttribute('data-o',opts)}if(document.activeElement!==ds)ds.value=cur;
   document.getElementById('devs').innerHTML='<table><tr><th>Instance</th><th>Name</th><th>Virtual MAC</th><th>Objects</th><th></th></tr>'+s.devices.map(function(d){return '<tr'+(d.inst===cur?' class="cur"':'')+'><td>'+d.inst+'</td><td>'+esc(d.name)+'</td><td>'+d.mac+'</td><td>'+d.objects+'</td><td><button onclick="sel('+d.inst+')"'+(d.inst===cur?' disabled':'')+' title="Use this device in the panels below">'+(d.inst===cur?'Selected':'Select')+'</button> <a href="'+home+'/sim#'+d.inst+'">Objects &amp; simulation</a> <button onclick="cloneDev('+d.inst+')">Clone</button> <button onclick="delDev('+d.inst+')">Delete</button></td></tr>'}).join('')+'</table>'});
  loadLog()}
+// trend log / schedule pickers: the instances of the current device
+var tsDev=null;
+function fillTS(pick){get('objects?device='+cur).then(function(list){if(!Array.isArray(list))return;tsDev=cur;
+ [['TL','tli'],['SCH','sci']].forEach(function(p){var sel=document.getElementById(p[1]),keep=pick&&pick.indexOf(p[0]+':')===0?pick.split(':')[1]:sel.value;
+  var ins=list.filter(function(o){return o.k.indexOf(p[0]+':')===0}).map(function(o){return {i:o.k.split(':')[1],n:o.name}});
+  sel.innerHTML=ins.length?ins.map(function(o){return '<option value="'+o.i+'">'+o.i+' '+esc(o.n)+'</option>'}).join(''):'<option value="">(none)</option>';
+  if(ins.some(function(o){return o.i===keep}))sel.value=keep});
+ if(!document.getElementById('tli').value){document.getElementById('tlf').style.display='none';document.getElementById('tlf2').style.display='none';document.getElementById('tlrec').innerHTML='';document.getElementById('tlstate').textContent='no trend log in this device';tlOn=false}else loadTL(true);
+ if(!document.getElementById('sci').value){['scf','scw'].forEach(function(i){document.getElementById(i).style.display='none'});document.getElementById('scstate').textContent='no schedule in this device'}else loadSC()})}
+function addObjOf(type){post('object-add',{deviceInstance:cur,type:type}).then(function(r){if(r&&r.object){toast('Added '+r.object);fillTS(r.object)}})}
+function delObjOf(t){var i=document.getElementById(t==='TL'?'tli':'sci').value;if(!i)return;if(!confirm('Delete '+t+':'+i+' from device '+cur+'?'))return;
+ post('object-delete',{deviceInstance:cur,object:t+':'+i}).then(function(r){if(r&&r.ok){toast('Deleted '+t+':'+i);fillTS()}})}
 function xAdd(){post('object-add',{deviceInstance:cur,type:document.getElementById('xt').value,instance:Number(document.getElementById('xi').value)}).then(function(){refresh()})}
 function xLoad(){var k=document.getElementById('xk').value;get('xo?device='+cur+'&object='+encodeURIComponent(k)).then(function(r){var f=document.getElementById('xf');if(r.error){f.style.display='none';document.getElementById('xstate').textContent=r.error;return}
  var o={};r.settable.forEach(function(n){if(r.fields[n]!==undefined)o[n]=r.fields[n]});f.style.display='';document.getElementById('xstate').textContent=r.object+' ('+r.type+')';document.getElementById('xj').value=JSON.stringify(o,null,1)})}
@@ -162,11 +174,23 @@ function saveSC(){var v=function(i){return document.getElementById(i).value},wk,
 function loopTL(){if(tlOn&&cur!==null&&!ui.hide['p-tl']&&!ui.closed['p-tl'])loadTL(false)}
 /* ---- BACnet/SC hub (standalone program only; the panel stays hidden when the hub is off or under Node-RED) */
 var hubLast='',hubOn=false;
-function loadHub(){fetch(base+'sc').then(function(r){return r.ok?r.json():null}).catch(function(){return null}).then(function(h){var on=!!(h&&h.enabled);if(on!==hubOn){hubOn=on;applyUi()}if(!on)return;
+function hubHtml(h){
  var t='<div class="row">wss://&lt;this PC&gt;:'+h.port+' &nbsp; VMAC <b>'+esc(h.vmac)+'</b> &nbsp; UUID '+esc(h.uuid)+(h.verifyPeers?'':' &nbsp; <b class="warn">peer certificates NOT verified</b>')+(h.traceTls?' &nbsp; TLS trace on':'')+' &nbsp; <span class="mut">forwarded '+h.stats.forwarded+', to simulator '+h.stats.local+', dropped '+h.stats.dropped+'</span></div>';
  if(h.certificate)t+='<div class="row mut">Hub certificate "'+esc(h.certificate.subject)+'" issued by "'+esc(h.certificate.issuer)+'", valid to '+esc(h.certificate.validTo.slice(0,10))+', names: '+esc(h.certificate.names.join(', '))+(h.certificate.crl&&h.certificate.crl.length?'<br>Revocation list (CRL): '+esc(h.certificate.crl.join(' , ')):'')+'</div>';
  t+='<table><tr><th>Node VMAC</th><th>Device UUID</th><th>Address</th><th>Certificate</th><th>Connected since</th><th>Rx</th><th>Tx</th></tr>'+(h.nodes.length?h.nodes.map(function(n){return '<tr><td class="ok">'+esc(n.vmac)+'</td><td>'+esc(n.uuid)+'</td><td>'+esc(n.address)+'</td><td>'+esc(n.certificate||'')+'</td><td>'+esc(n.since.replace('T',' ').slice(0,19))+'</td><td>'+n.rx+'</td><td>'+n.tx+'</td></tr>'}).join(''):'<tr><td colspan="7" class="mut">no nodes connected</td></tr>')+'</table>';
  if(h.recentFailures.length)t+='<div class="mut">Refused connections (newest first):</div><table><tr><th>Time</th><th>Address</th><th>What happened</th><th>What to check</th><th>Node offered</th><th>HTTP</th></tr>'+h.recentFailures.slice(0,8).map(function(f){return '<tr><td>'+esc(f.time.replace('T',' ').slice(0,19))+'</td><td>'+esc(f.address)+'</td><td class="bad">'+esc(f.error)+'</td><td>'+esc(f.hint||'')+'</td><td>'+esc(f.offered||'')+'</td><td>'+(f.request?'<details data-k="'+esc(f.time+f.address)+'"><summary>request / response</summary><pre style="white-space:pre-wrap">'+esc(f.request)+'\n\n'+esc(f.response||'')+'</pre></details>':'')+'</td></tr>'}).join('')+'</table>';
+ return t}
+function scNodeHtml(h){
+ var c=h.connected,cls=h.state==='connected'?'ok':h.state==='waiting'?'bad':'';
+ var t='<div class="row">Node of hub <b>'+esc(h.primaryHub)+'</b>'+(h.failoverHub?' &nbsp; failover '+esc(h.failoverHub):'')+' &nbsp; VMAC <b>'+esc(h.vmac)+'</b> &nbsp; UUID '+esc(h.uuid)+(h.verifyHub?'':' &nbsp; <b class="warn">hub certificate NOT verified</b>')+'</div>';
+ t+='<div class="row">State <b class="'+cls+'">'+esc(h.state)+'</b>'+(c?' to the '+esc(c.hub)+' hub since '+esc(c.since.replace('T',' ').slice(0,19))+' &nbsp; hub VMAC '+esc(c.hubVmac)+' &nbsp; hub certificate "'+esc(c.hubCertificate||'')+'"':'')+(h.nextAttempt?' &nbsp; next attempt '+esc(new Date(h.nextAttempt).toLocaleTimeString()):'')+' &nbsp; <span class="mut">connections '+h.stats.connects+', attempts '+h.attempts+', messages in '+h.stats.rx+' / out '+h.stats.tx+', dropped '+h.stats.dropped+'</span></div>';
+ if(h.certificate)t+='<div class="row mut">Node certificate "'+esc(h.certificate.subject)+'" issued by "'+esc(h.certificate.issuer)+'", valid to '+esc(h.certificate.validTo.slice(0,10))+'</div>';
+ if(h.lastError&&h.state!=='connected')t+='<div class="row bad">Last problem: '+esc(h.lastError.text)+'</div>';
+ if(h.events.length)t+='<table><tr><th>Time</th><th>Hub</th><th>Event</th></tr>'+h.events.slice(0,10).map(function(e){return '<tr><td>'+esc(e.time.replace('T',' ').slice(0,19))+'</td><td>'+esc(e.hub)+'</td><td class="'+(e.ok?'':'bad')+'">'+esc(e.text)+'</td></tr>'}).join('')+'</table>';
+ return t}
+function loadHub(){fetch(base+'sc').then(function(r){return r.ok?r.json():null}).catch(function(){return null}).then(function(h){var on=!!(h&&h.enabled);if(on!==hubOn){hubOn=on;applyUi()}if(!on)return;
+ document.getElementById('schead').firstChild.nodeValue=h.mode==='node'?'BACnet/SC node':'BACnet/SC hub';
+ var t=h.mode==='node'?scNodeHtml(h):hubHtml(h);
  if(t===hubLast)return;var el=document.getElementById('schub'),open={};
  el.querySelectorAll('details[open]').forEach(function(d){open[d.getAttribute('data-k')]=1});
  var s=window.getSelection&&window.getSelection();if(s&&s.toString()&&el.contains(s.anchorNode))return;   // don't redraw while text is being selected

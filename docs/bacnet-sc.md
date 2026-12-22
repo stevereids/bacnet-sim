@@ -1,4 +1,4 @@
-# BACnet Secure Connect (BACnet/SC) hub
+# BACnet Secure Connect (BACnet/SC): hub and node
 
 The standalone program (`bacnet-sim.exe` or `node src/main.js`) can run a **BACnet/SC hub** alongside its BACnet/IP port.
 BACnet/SC nodes such as Desigo CC, other front-ends or SC controllers connect to it with `wss://<this PC>:4443`. They then see the
@@ -11,7 +11,10 @@ They can also exchange messages with each other through the hub.
  other SC node       ──wss──┘                                                    └── BACnet/IP UDP 47808 (unchanged)
 ```
 
-The Node-RED flow does not include the hub. It needs TLS server sockets, which a Node-RED function node cannot open.
+Instead, the simulator can **join someone else's hub as a node** (`scNode`, see [Node mode](#node-mode-joining-an-external-hub)),
+for example a Desigo CC or PXC7 hub. Its devices then appear on that SC network. It is either the hub or a node, not both.
+
+The Node-RED flow has neither. It needs TLS sockets, which a Node-RED function node cannot open.
 
 ## Quick start
 
@@ -127,6 +130,39 @@ The hub watches the node's side of the TLS handshake, so it can tell these cases
 At startup the console shows the hub certificate's subject, issuer, expiry date and the names it is valid for. The node's `wss://` host
 must be one of those names. For a full handshake trace, start with `--sc-trace`.
 
+## Node mode: joining an external hub
+
+```json
+"scNode": {
+  "enabled": true,
+  "primaryHub": "wss://awsad02.bms.local:47808",
+  "failoverHub": "",
+  "pfxFile": "C:/bacnet-sim/certs/simulator.pfx",
+  "keyPassphrase": "the export password",
+  "caFile": "C:/bacnet-sim/certs/bmsCA.cer"
+}
+```
+
+or `bacnet-sim --sc-node wss://awsad02.bms.local:47808 [--sc-failover wss://...]` (certificate settings then come from `scNode`, or
+from `scHub` when `scNode` has none).
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `primaryHub`, `failoverHub` | - | Hub URIs. The host name must be in the hub certificate. The failover hub is tried when the primary cannot be reached. |
+| `pfxFile` or `certFile` + `keyFile`, `keyPassphrase` | the `scHub` ones | The simulator's operational certificate (needs Client Authentication). |
+| `caFile` | `scHub.caFile` | CA certificate(s) that issued the hub certificate. |
+| `verifyHub` | true | false accepts any hub certificate and host name (fault-finding only). |
+| `heartbeatTimeout` | 60 s | A Heartbeat-Request is sent after this long without traffic. |
+| `reconnectDelay` | 10 s | First reconnect wait; doubles up to 300 s while no hub can be reached. |
+| `vmac`, `uuid` | random | Kept in `<state>-sc-identity.json`. A random VMAC that the hub reports as a duplicate is replaced. |
+| `keyLogFile` | - | TLS key log for Wireshark (`--sc-keylog`). |
+
+What it does: TLS 1.3 with its certificate, WebSocket `hub.bsc.bacnet.org`, Connect-Request, heartbeats, answers Heartbeat-Request,
+Disconnect-Request, Address-Resolution (no direct-connect URIs) and Advertisement-Solicitation, sends Disconnect-Request when it
+stops, reconnects by itself (primary first, then failover, with back-off), and passes Encapsulated-NPDUs to and from the virtual
+router. The web page's BACnet/SC node panel and `GET /bacnet-sim/api/sc` show the state, the hub, the hub certificate, and each failed
+attempt with the reason and what to check. Give the simulator's virtual network a number that is not used anywhere else on the site.
+
 ## Node test client (`--sc-test`)
 
 The same program can act as a BACnet/SC **node** and test a hub step by step. Run it on the PC where the real node
@@ -190,12 +226,12 @@ BACnet/SC drivers do) drops the connection if it cannot fetch that list. Check o
 * The simulator's own node (the hub's VMAC): Encapsulated-NPDU to and from the virtual router and devices, Address-Resolution
   (answered with no direct-connect URIs), Advertisement-Solicitation, and BVLC-Result NAKs for unknown functions, malformed headers
   and 'must understand' options. I-Am / I-Am-Router-To-Network broadcasts go to the SC nodes as well as to UDP.
+* Node mode (hub connector, AB.5.2) with primary and failover hub, reconnect, heartbeat and duplicate-VMAC recovery.
 * Lab certificate tools: RSA-2048 CA and operational certificates, with keys usable for both TLS server and client, and signing of
   PKCS#10 requests (RSA or ECDSA keys).
 
 Not yet implemented:
 
-* **Node mode**: connecting the simulator to someone else's hub, with failover.
 * **Direct connections** (`dc.bsc.bacnet.org`).
 * **Routing between the BACnet/IP side and the SC network.** Both sides see the simulated devices, but BACnet/IP devices and SC
   nodes do not see each other through the simulator.

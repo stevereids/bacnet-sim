@@ -324,8 +324,9 @@ function mkNC(i) {
 }
 function ensureAlarmObjs(dev) {
   for (const o of dev.objs) { initAlarm(o); if (XO[o.t]) xoInit(o); }
-  if (!dev.objs.some(x => x.t === 'TL')) dev.objs.push(mkTL(1, dev));      // one trend log and one schedule per device
-  if (!dev.objs.some(x => x.t === 'SCH')) dev.objs.push(mkSCH(1));
+  // one trend log and one schedule per device, unless the user chose the number (device counts) or deleted them
+  if (!dev.noAutoTL && !dev.objs.some(x => x.t === 'TL')) dev.objs.push(mkTL(1, dev));
+  if (!dev.noAutoSCH && !dev.objs.some(x => x.t === 'SCH')) dev.objs.push(mkSCH(1));
   for (const i of [1, 2, 3]) if (!dev.objs.some(x => x.t === 'NC' && x.i === i)) dev.objs.push(mkNC(i));
   for (const o of dev.objs) if (o.t === 'TL') initTL(o);
 }
@@ -648,8 +649,9 @@ function dtDec(dv, tv) {                                  // BACnetDateTime as t
 const encRef = r => Buffer.concat([E.objId(r.type, r.inst, 0), E.enum(r.pid || 85, 1), r.idx !== undefined ? E.uint(r.idx, 2) : Buffer.alloc(0), r.dev !== undefined ? E.objId(8, r.dev, 3) : Buffer.alloc(0)]);
 
 // ---- trend log
+const tlDefaultSrc = dev => dev ? (['AI:1', 'AV:1', 'BI:1'].find(k => dev.objs.some(x => key(x) === k)) || (dev.objs.find(x => isAn(x.t) || isBin(x.t)) ? key(dev.objs.find(x => isAn(x.t) || isBin(x.t))) : '')) : '';
 function mkTL(i, dev) {
-  const src = dev ? (['AI:1', 'AV:1', 'BI:1'].find(k => dev.objs.some(x => key(x) === k)) || '') : '';
+  const src = tlDefaultSrc(dev);
   return initTL({ t: 'TL', i, name: 'TrendLog_' + i, desc: 'Trend log', en: true, src, ltype: 'polled', intv: 6000, size: 500, stopFull: false, start: null, stop: null, buf: [], total: 0 });
 }
 function initTL(o) {                                           // buffer-ready (intrinsic) reporting defaults: disabled, class 3 (also upgrades older state files)
@@ -1325,7 +1327,7 @@ function xoApply(dev, o, b) {
 }
 
 // ------------------------------------------------------------- device builder
-const COUNTS = { analogInputs: 'AI', analogOutputs: 'AO', analogValues: 'AV', binaryInputs: 'BI', binaryOutputs: 'BO', binaryValues: 'BV', multiStateInputs: 'MSI', multiStateOutputs: 'MSO', multiStateValues: 'MSV' };
+const COUNTS = { analogInputs: 'AI', analogOutputs: 'AO', analogValues: 'AV', binaryInputs: 'BI', binaryOutputs: 'BO', binaryValues: 'BV', multiStateInputs: 'MSI', multiStateOutputs: 'MSO', multiStateValues: 'MSV', trendLogs: 'TL', schedules: 'SCH' };
 const TYPEKEY = { calendar: 'CAL', eventEnrollment: 'EE', loop: 'LP', lifeSafetyPoint: 'LSP', lifeSafetyZone: 'LSZ', accumulator: 'ACC', accessDoor: 'AD', accessPoint: 'AP', notificationClass: 'NC', trendLog: 'TL', schedule: 'SCH', analogInput: 'AI', analogOutput: 'AO', analogValue: 'AV', binaryInput: 'BI', binaryOutput: 'BO', binaryValue: 'BV', multiStateInput: 'MSI', multiStateOutput: 'MSO', multiStateValue: 'MSV' };
 function mkObj(t, i, simulate) {
   if (XO[t]) return mkXO(t, i);
@@ -1375,6 +1377,10 @@ function buildDevice(cfg) {
   if (!cfg.objs) {
     const sim = cfg.simulate !== false, cnt = cfg.objects || {};
     for (const k in COUNTS) for (let i = 1; i <= (cnt[k] || 0); i++) dev.objs.push(mkObj(COUNTS[k], i, sim));
+    if (cnt.trendLogs !== undefined) dev.noAutoTL = true;               // the user chose how many (0 = none)
+    if (cnt.schedules !== undefined) dev.noAutoSCH = true;
+    const tls = dev.objs.filter(o => o.t === 'TL'), srcs = dev.objs.filter(o => isAn(o.t) || isBin(o.t));
+    tls.forEach((o, n) => { if (!o.src && srcs.length) o.src = key(srcs[n % srcs.length]); });   // trend logs record different points
     devIdx(dev); if (sim) presets(dev);
     for (const d of cfg.objectList || []) {            // explicit objects override/extend
       const t = TYPEKEY[d.type] || d.type; if (!OT[t] && OT[t] !== 0) throw new Error('unsupported object type ' + d.type);
@@ -1672,11 +1678,13 @@ function api(msg) {
       else if (cmd === 'mode') { if (!['unicast', 'broadcast'].includes(b.iAmMode)) throw new Error('iAmMode must be unicast|broadcast'); S.iAmMode = b.iAmMode; S.dirty = true; res = { ok: true }; }
       else if (cmd === 'object-add') {
         const d = dev(b.deviceInstance); const t = TYPEKEY[b.type] || b.type; if (!ORDER.includes(t)) throw new Error('bad type');
+        if (b.instance === undefined || b.instance === null || b.instance === '') { b.instance = 1; while (d._idx[t + ':' + b.instance]) b.instance++; }   // next free instance
+        b.instance = Number(b.instance); if (!Number.isInteger(b.instance) || b.instance < 0 || b.instance > 4194302) throw new Error('instance must be 0..4194302');
         if (d._idx[t + ':' + b.instance]) throw new Error('object exists');
-        const o = mkObj(t, b.instance, false); Object.assign(o, b.props || {}); if (b.name) o.name = b.name; if (b.sim) o.sim = b.sim; if (b.value !== undefined) o.value = b.value;
-        d.objs.push(o); devIdx(d); d.dbRev = (d.dbRev || 1) + 1; S.dirty = true; res = { ok: true };
+        const o = t === 'TL' ? mkTL(b.instance, d) : mkObj(t, b.instance, false); Object.assign(o, b.props || {}); if (b.name) o.name = b.name; if (b.sim) o.sim = b.sim; if (b.value !== undefined) o.value = b.value;
+        d.objs.push(o); devIdx(d); d.dbRev = (d.dbRev || 1) + 1; S.dirty = true; res = { ok: true, object: key(o) };
       }
-      else if (cmd === 'object-delete') { const d = dev(b.deviceInstance); d.objs = d.objs.filter(o => key(o) !== b.object); S.subs = S.subs.filter(s => !(s.dev === d.inst && s.obj === b.object)); devIdx(d); d.dbRev = (d.dbRev || 1) + 1; S.dirty = true; res = { ok: true }; }
+      else if (cmd === 'object-delete') { const d = dev(b.deviceInstance); if (!d._idx[b.object]) throw new Error('no object ' + b.object + ' in device ' + d.inst); if (/^TL:/.test(b.object)) d.noAutoTL = true; if (/^SCH:/.test(b.object)) d.noAutoSCH = true; if (b.object === 'DEV:' + d.inst || /^DEVICE:/i.test(b.object)) throw new Error('the Device object cannot be deleted'); d.objs = d.objs.filter(o => key(o) !== b.object); S.subs = S.subs.filter(s => !(s.dev === d.inst && s.obj === b.object)); devIdx(d); d.dbRev = (d.dbRev || 1) + 1; S.dirty = true; res = { ok: true }; }
       else if (cmd === 'alarm-config') {
         const d = dev(b.deviceInstance), o = d._idx[b.object]; if (!o) throw new Error('unknown object ' + b.object);
         applyAlarm(o, b); S.dirty = true; evalAlarm(d, o, Date.now()); res = { ok: true, alarm: alarmJson(o) };

@@ -91,11 +91,11 @@ function payloadError(m) {                                             // per-fu
   return null;
 }
 
-// ------------------------------------------------------------------ WebSocket (server side only, RFC 6455)
+// ------------------------------------------------------------------ WebSocket (RFC 6455): server side, or client side with client = true
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'; // RFC 6455 section 1.3
 class WsConn {
-  constructor(socket, maxMsg, initial) {
-    this.socket = socket; this.max = maxMsg; this.buf = initial && initial.length ? Buffer.from(initial) : Buffer.alloc(0); this.frag = null; this.closed = false;
+  constructor(socket, maxMsg, initial, client) {
+    this.client = !!client; this.socket = socket; this.max = maxMsg; this.buf = initial && initial.length ? Buffer.from(initial) : Buffer.alloc(0); this.frag = null; this.closed = false;
     this.onmessage = null; this.onclose = null;
     socket.on('data', d => { this.buf = this.buf.length ? Buffer.concat([this.buf, d]) : d; this.parseSafe(); });
     socket.on('close', () => this.gone());
@@ -109,14 +109,15 @@ class WsConn {
       if (b[0] & 0x70) throw new Error('reserved bits set');
       if (len === 126) { if (b.length < 4) return; len = b.readUInt16BE(2); p = 4; }
       else if (len === 127) { if (b.length < 10) return; const hi = b.readUInt32BE(2); if (hi) throw new Error('frame too large'); len = b.readUInt32BE(6); p = 10; }
-      if (!masked) throw new Error('client frames must be masked');
+      if (masked === this.client) throw new Error(this.client ? 'server frames must not be masked' : 'client frames must be masked');
       if (len > this.max) { this.close(1009, 'message too big'); return; }
-      if (b.length < p + 4 + len) return;
-      const mask = b.slice(p, p + 4), data = Buffer.alloc(len); p += 4;
-      for (let i = 0; i < len; i++) data[i] = b[p + i] ^ mask[i & 3];
+      const mk = masked ? 4 : 0;
+      if (b.length < p + mk + len) return;
+      const mask = masked ? b.slice(p, p + 4) : null, data = Buffer.alloc(len); p += mk;
+      if (mask) { for (let i = 0; i < len; i++) data[i] = b[p + i] ^ mask[i & 3]; } else b.copy(data, 0, p, p + len);
       this.buf = b.slice(p + len);
       if (op >= 8) {                                                   // control frames
-        if (op === 8) { const code = data.length >= 2 ? data.readUInt16BE(0) : 1000; this.close(code === 1005 || code === 1006 ? 1000 : code); return; }
+        if (op === 8) { const code = data.length >= 2 ? data.readUInt16BE(0) : 1000; this.closeCode = code; this.closeReason = data.slice(2).toString('utf8'); this.close(code === 1005 || code === 1006 ? 1000 : code); return; }
         if (op === 9) this.frame(10, data);
         continue;
       }
@@ -130,11 +131,14 @@ class WsConn {
   }
   frame(op, data) {
     if (this.closed) return;
-    const n = data.length; let h;
-    if (n < 126) h = Buffer.from([0x80 | op, n]);
-    else if (n < 65536) { h = Buffer.from([0x80 | op, 126, 0, 0]); h.writeUInt16BE(n, 2); }
-    else { h = Buffer.alloc(10); h[0] = 0x80 | op; h[1] = 127; h.writeUInt32BE(n, 6); }
-    this.socket.write(Buffer.concat([h, data]));
+    const n = data.length, M = this.client ? 0x80 : 0; let h;
+    if (n < 126) h = Buffer.from([0x80 | op, M | n]);
+    else if (n < 65536) { h = Buffer.from([0x80 | op, M | 126, 0, 0]); h.writeUInt16BE(n, 2); }
+    else { h = Buffer.alloc(10); h[0] = 0x80 | op; h[1] = M | 127; h.writeUInt32BE(n, 6); }
+    if (this.client) {                                                 // client frames are masked (RFC 6455 5.3)
+      const mask = crypto.randomBytes(4), d = Buffer.alloc(n); for (let i = 0; i < n; i++) d[i] = data[i] ^ mask[i & 3];
+      this.socket.write(Buffer.concat([h, mask, d]));
+    } else this.socket.write(Buffer.concat([h, data]));
   }
   send(data) { this.frame(2, data); }
   close(code = 1000, reason = '') {
@@ -462,6 +466,152 @@ class Hub {
 }
 const u16 = n => { const b = Buffer.alloc(2); b.writeUInt16BE(n); return b; };
 
+// ------------------------------------------------------------------ BACnet/SC node (hub connector, AB.5.2): the simulator joins an external hub
+// opts: { primary, failover (wss:// URIs), cert + key | pfx, passphrase, ca, verifyHub, vmac:Buffer, uuid:Buffer, fixedVmac, heartbeat (s),
+//         reconnect (s, first delay; doubles up to reconnectMax), reconnectMax (s), connectWait (s), keyLog, maxBvlc, maxNpdu }
+// cb:   { npdu(fromVmacHex, npdu, isBroadcast), log(dir, svc, src, dst, info), vmacChanged(Buffer) }
+const TLS_HINTS = {
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: 'the CA that issued the hub certificate is not in caFile', UNABLE_TO_GET_ISSUER_CERT_LOCALLY: 'the CA that issued the hub certificate is not in caFile',
+  SELF_SIGNED_CERT_IN_CHAIN: 'the hub certificate chains to a CA that is not in caFile', DEPTH_ZERO_SELF_SIGNED_CERT: 'the hub uses a self-signed certificate that is not in caFile',
+  CERT_HAS_EXPIRED: 'the hub certificate has expired', CERT_NOT_YET_VALID: 'the hub certificate is not valid yet (check the clocks)',
+  ERR_TLS_CERT_ALTNAME_INVALID: 'the host name in the hub URI is not in the hub certificate - use a name from the certificate',
+  ECONNREFUSED: 'nothing is listening on that port (hub not running, wrong port, or a firewall rejects it)', ENOTFOUND: 'the host name cannot be resolved (DNS)',
+  ETIMEDOUT: 'no answer from the hub (address, routing or firewall)', EHOSTUNREACH: 'the hub address is unreachable', ECONNRESET: 'the hub dropped the connection - often it rejected this node\'s certificate (check the hub\'s CA list)'
+};
+class Node {
+  constructor(opts, cb) {
+    this.o = Object.assign({ verifyHub: true, heartbeat: 60, reconnect: 10, reconnectMax: 300, connectWait: 10, maxBvlc: 1600, maxNpdu: 1497 }, opts);
+    this.cb = cb || {}; this.id = 0; this.state = 'stopped'; this.which = 0; this.delay = this.o.reconnect; this.tries = 0;
+    this.stats = { connects: 0, rx: 0, tx: 0, dropped: 0 }; this.events = []; this.hub = null; this.since = null; this.lastError = null;
+    try { this.ctx = tls.createSecureContext({ cert: this.o.cert, key: this.o.key, pfx: this.o.pfx, passphrase: this.o.passphrase || undefined, ca: this.o.ca }); }
+    catch (e) { throw new Error('node certificate: ' + e.message); }
+    try { this.cert = certInfo(new crypto.X509Certificate(this.ctx.context.getCertificate())); } catch (e) { this.cert = null; }
+    this.urls = [this.o.primary, this.o.failover].filter(Boolean).map(u => { const x = new URL(u); if (x.protocol !== 'wss:') throw new Error('hub URI must start with wss:// (' + u + ')'); return x; });
+    if (!this.urls.length) throw new Error('no hub URI');
+  }
+  nextId() { this.id = (this.id + 1) & 0xFFFF; return this.id; }
+  log(svc, info) { if (this.cb.log) this.cb.log('SYS', svc, this.url ? this.url.host : '', '', info); }
+  event(text, ok) { this.events.push({ time: new Date().toISOString(), hub: this.url ? this.url.href : '', text, ok: ok !== false }); if (this.events.length > 30) this.events.shift(); }
+  start() { this.stopped = false; this.connect(); }
+  stop() {
+    this.stopped = true; clearTimeout(this.retry); clearTimeout(this.wait); clearInterval(this.beat);
+    if (this.ws && this.state === 'connected') { try { this.ws.send(encode(FN.DISCONNECT_REQ, this.nextId())); } catch (e) { /* gone */ } }
+    const s = this.sock; this.state = 'stopped';
+    if (s) setTimeout(() => { try { s.destroy(); } catch (e) { /* gone */ } }, 300);
+  }
+  fail(why, hint) {
+    const text = why + (hint ? ' - ' + hint : '');
+    this.lastError = { time: new Date().toISOString(), hub: this.url ? this.url.href : '', text };
+    this.event(text, false); this.log('SC-Connection', 'cannot connect to hub ' + (this.url ? this.url.href : '') + ': ' + text);
+    this.drop();
+  }
+  drop() {                                                             // close this attempt / connection and schedule the next one
+    clearTimeout(this.wait); clearInterval(this.beat);
+    const s = this.sock; this.sock = null; this.ws = null; this.hub = null;
+    if (s) { s.removeAllListeners('close'); s.on('error', () => {}); try { s.destroy(); } catch (e) { /* gone */ } }
+    if (this.stopped) { this.state = 'stopped'; return; }
+    if (this.state === 'connected') { this.delay = this.o.reconnect; this.which = 0; }           // lost a working connection: retry the primary hub first
+    else if (this.urls.length > 1 && this.which === 0) { this.which = 1; this.state = 'waiting'; this.nextTry = Date.now() + 1000; this.retry = setTimeout(() => this.connect(), 1000); return; }   // primary failed: try the failover hub at once
+    else this.which = 0;
+    const wait = this.delay; this.delay = Math.min(this.delay * 2, this.o.reconnectMax);   // back off while the hubs cannot be reached
+    this.state = 'waiting'; this.nextTry = Date.now() + wait * 1000;
+    this.retry = setTimeout(() => this.connect(), wait * 1000);
+  }
+  connect() {
+    if (this.stopped) return;
+    const u = this.url = this.urls[this.which] || this.urls[0], host = u.hostname.replace(/^\[|\]$/g, ''), port = Number(u.port) || 443;
+    this.state = 'connecting'; this.tries++; this.connectStarted = Date.now();
+    const s = this.sock = tls.connect({ host, port, servername: net.isIP(host) ? undefined : host, secureContext: this.ctx, minVersion: 'TLSv1.3', ALPNProtocols: ['http/1.1'],
+      rejectUnauthorized: this.o.verifyHub !== false, checkServerIdentity: this.o.verifyHub === false ? () => undefined : tls.checkServerIdentity });
+    if (this.o.keyLog) s.on('keylog', line => { try { fs.appendFileSync(this.o.keyLog, line); } catch (e) { /* ignore */ } });
+    this.wait = setTimeout(() => this.fail('no answer within ' + this.o.connectWait + ' s', this.state === 'connecting' ? 'TLS handshake or WebSocket upgrade did not finish' : null), this.o.connectWait * 1000);
+    s.on('error', e => { if (this.sock === s) this.fail((e.code ? e.code + ': ' : '') + e.message, TLS_HINTS[e.code] || TLS_HINTS[e.reason]); });
+    s.on('close', () => { if (this.sock === s) this.fail(this.state === 'connected' ? 'the hub closed the connection' : 'the hub closed the connection during ' + (this.upgrading ? 'the WebSocket upgrade' : 'the TLS handshake'), this.upgrading ? null : TLS_HINTS.ECONNRESET); });
+    s.once('secureConnect', () => {
+      const peer = s.getPeerCertificate(); this.hubCert = peer && peer.subject ? (peer.subject.CN || Object.values(peer.subject).join(',')) : '';
+      this.upgrading = true; const key = crypto.randomBytes(16).toString('base64');
+      s.write('GET ' + (u.pathname || '/') + ' HTTP/1.1\r\nHost: ' + u.host + '\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ' + key + '\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: ' + HUB_PROTOCOL + '\r\n\r\n');
+      let buf = Buffer.alloc(0);
+      const onData = d => {
+        buf = Buffer.concat([buf, d]); const i = buf.indexOf('\r\n\r\n'); if (i < 0) { if (buf.length > 8192) this.fail('HTTP answer too long'); return; }
+        s.removeListener('data', onData); this.upgrading = false;
+        const lines = buf.slice(0, i).toString('latin1').split('\r\n'), h = {}; for (const l of lines.slice(1)) { const k = l.indexOf(':'); if (k > 0) h[l.slice(0, k).trim().toLowerCase()] = l.slice(k + 1).trim(); }
+        const bad = !/^HTTP\/1\.1 101/.test(lines[0]) ? 'the hub answered "' + lines[0] + '" instead of 101' : !/\bwebsocket\b/i.test(h.upgrade || '') || !/\bupgrade\b/i.test(h.connection || '') ? 'the hub\'s answer is not a WebSocket upgrade'
+          : h['sec-websocket-accept'] !== crypto.createHash('sha1').update(key + WS_GUID).digest('base64') ? 'wrong Sec-WebSocket-Accept from the hub' : h['sec-websocket-protocol'] !== HUB_PROTOCOL ? 'the hub did not accept the sub-protocol ' + HUB_PROTOCOL : null;
+        if (bad) return this.fail(bad, /^HTTP\/1\.1 (4|5)/.test(lines[0]) ? 'is the URI a BACnet/SC hub (path, port)?' : null);
+        this.ws = new WsConn(s, this.o.maxBvlc + 64, buf.slice(i + 4), true);
+        this.ws.onmessage = msg => this.message(msg);
+        this.ws.onclose = () => { if (this.sock === s) this.fail(this.state === 'connected' ? 'the hub closed the WebSocket' + (this.ws && this.ws.closeCode ? ' (' + this.ws.closeCode + (this.ws.closeReason ? ' ' + this.ws.closeReason : '') + ')' : '') : 'the hub closed the WebSocket before Connect-Accept'); };
+        this.state = 'connect-request'; this.connectId = this.nextId();
+        this.ws.send(encode(FN.CONNECT_REQ, this.connectId, { payload: Buffer.concat([this.o.vmac, this.o.uuid, u16(this.o.maxBvlc), u16(this.o.maxNpdu)]) }));
+      };
+      s.on('data', onData);
+    });
+  }
+  message(buf) {
+    let m; try { m = decode(buf); } catch (e) { if (this.ws) { const m0 = buf.length >= 4 ? { fn: buf[0], id: buf.readUInt16BE(2), dest: null } : null; if (m0 && needsResult(m0)) this.ws.send(result(m0.fn, m0.id, { code: e.code || ERR.HEADER_ENCODING_ERROR })); } return; }
+    if (!m) return;
+    this.lastRx = Date.now(); this.stats.rx++;
+    if (this.state === 'connect-request') {
+      if (m.fn === FN.CONNECT_ACCEPT && m.id === this.connectId && m.payload.length >= 26) {
+        clearTimeout(this.wait); this.state = 'connected'; this.stats.connects++; this.since = new Date().toISOString(); this.delay = this.o.reconnect;
+        this.hub = { vmac: m.payload.slice(0, 6), uuid: m.payload.slice(6, 22), maxBvlc: m.payload.readUInt16BE(22), maxNpdu: m.payload.readUInt16BE(24), which: this.which ? 'failover' : 'primary' };
+        this.event('connected to the ' + this.hub.which + ' hub, hub VMAC ' + vmacStr(this.hub.vmac) + (this.hubCert ? ', certificate ' + this.hubCert : ''));
+        this.log('SC-Connect', 'connected to ' + this.hub.which + ' hub ' + this.url.href + ' as VMAC ' + vmacStr(this.o.vmac) + ' (hub VMAC ' + vmacStr(this.hub.vmac) + ', UUID ' + uuidStr(this.hub.uuid) + ')');
+        this.lastTx = Date.now();
+        this.beat = setInterval(() => this.tick(), 1000);
+        return;
+      }
+      if (m.fn === FN.RESULT && m.payload.length >= 7 && m.payload[0] === FN.CONNECT_REQ && m.payload[1] === 1) {
+        const code = m.payload.readUInt16BE(5), name = Object.keys(ERR).find(k => ERR[k] === code) || 'error ' + code;
+        if (code === ERR.NODE_DUPLICATE_VMAC && !this.o.fixedVmac) {               // AB.6.2: a random VMAC is chosen again
+          const old = this.o.vmac; this.o.vmac = randomVmac(); if (this.cb.vmacChanged) this.cb.vmacChanged(this.o.vmac);
+          this.event('VMAC ' + vmacStr(old) + ' is used by another node on the hub - changed to ' + vmacStr(this.o.vmac), false);
+          this.delay = 1; return this.fail('duplicate VMAC', 'retrying with a new random VMAC');
+        }
+        return this.fail('the hub refused Connect-Request: ' + name + (m.payload.length > 7 ? ' "' + m.payload.slice(7).toString('utf8') + '"' : ''), code === ERR.NODE_DUPLICATE_VMAC ? 'scNode.vmac is used by another node - choose another or leave it empty' : null);
+      }
+      return;                                                          // anything else before Connect-Accept is ignored
+    }
+    if (this.state !== 'connected') return;
+    const reply = b => this.send(b);
+    const nak = (code, marker) => { if (needsResult(m)) reply(result(m.fn, m.id, { dest: m.orig || undefined, code, marker })); };
+    const must = (m.destOpts && m.destOpts.list.find(x => x.must)) || (m.dataOpts && m.dataOpts.list.find(x => x.must && x.type !== OPT.SECURE_PATH));
+    if (must && [FN.NPDU, FN.ADDR_RES, FN.ADVERT_SOL].includes(m.fn)) return nak(ERR.HEADER_NOT_UNDERSTOOD, must.marker);
+    switch (m.fn) {
+      case FN.NPDU: if (this.cb.npdu && m.payload.length) this.cb.npdu(m.orig ? hex(m.orig) : hex(this.hub.vmac), m.payload, !!(m.dest && m.dest.equals(BCAST))); return;
+      case FN.HEARTBEAT_REQ: reply(encode(FN.HEARTBEAT_ACK, m.id)); return;
+      case FN.HEARTBEAT_ACK: return;
+      case FN.DISCONNECT_REQ: reply(encode(FN.DISCONNECT_ACK, m.id)); this.event('the hub asked this node to disconnect', false); this.log('SC-Disconnect', 'hub sent Disconnect-Request'); setTimeout(() => { if (this.state === 'connected') this.fail('disconnected by the hub'); }, 200); return;
+      case FN.ADDR_RES: if (m.orig && !(m.dest && m.dest.equals(BCAST))) reply(encode(FN.ADDR_RES_ACK, m.id, { dest: m.orig, payload: Buffer.alloc(0) })); return;   // no direct-connect URIs
+      case FN.ADVERT_SOL: if (m.orig && !(m.dest && m.dest.equals(BCAST))) reply(encode(FN.ADVERT, m.id, { dest: m.orig, payload: Buffer.concat([Buffer.from([this.which ? 2 : 1, 0]), u16(this.o.maxBvlc), u16(this.o.maxNpdu)]) })); return;
+      case FN.PROPRIETARY: return nak(ERR.BVLC_PROPRIETARY_FUNCTION_UNKNOWN);
+      case FN.CONNECT_REQ: case FN.CONNECT_ACCEPT: case FN.DISCONNECT_ACK: case FN.RESULT: case FN.ADDR_RES_ACK: case FN.ADVERT: return;
+      default: return nak(ERR.BVLC_FUNCTION_UNKNOWN);
+    }
+  }
+  tick() {                                                             // heartbeat (AB.6.3): send one when idle; drop the connection when the hub has gone quiet
+    const now = Date.now();
+    if (now - this.lastRx > (2 * this.o.heartbeat + 10) * 1000) return this.fail('no traffic from the hub for ' + Math.round((now - this.lastRx) / 1000) + ' s (heartbeat timeout)');
+    if (now - this.lastTx >= this.o.heartbeat * 1000 && now - (this.hbSent || 0) >= this.o.heartbeat * 1000) { this.hbSent = now; this.send(encode(FN.HEARTBEAT_REQ, this.nextId())); }
+  }
+  send(buf) { if (!this.ws || this.state !== 'connected') return false; this.ws.send(buf); this.lastTx = Date.now(); this.stats.tx++; return true; }
+  // the simulator sending an NPDU: vmacHex of the destination node, or FFFFFFFFFFFF for a broadcast (the hub fills in our VMAC as origin)
+  sendNpdu(vmacHex, npdu) {
+    if (this.state !== 'connected' || npdu.length > this.hub.maxNpdu) { this.stats.dropped++; return false; }
+    return this.send(encode(FN.NPDU, this.nextId(), { dest: Buffer.from(vmacHex, 'hex'), payload: npdu }));
+  }
+  status() {
+    return {
+      enabled: true, mode: 'node', state: this.state, vmac: vmacStr(this.o.vmac), uuid: uuidStr(this.o.uuid), verifyHub: this.o.verifyHub !== false, heartbeat: this.o.heartbeat,
+      primaryHub: this.urls[0].href, failoverHub: this.urls[1] ? this.urls[1].href : '', hub: this.url ? this.url.href : '',
+      connected: this.state === 'connected' ? { hub: this.hub.which, since: this.since, hubVmac: vmacStr(this.hub.vmac), hubUuid: uuidStr(this.hub.uuid), hubCertificate: this.hubCert, maxNpdu: this.hub.maxNpdu } : null,
+      nextAttempt: this.state === 'waiting' && this.nextTry ? new Date(this.nextTry).toISOString() : null, attempts: this.tries,
+      stats: this.stats, certificate: this.cert, keyLog: this.o.keyLog || '', lastError: this.lastError, events: this.events.slice().reverse()
+    };
+  }
+}
+
 // ------------------------------------------------------------------ BACnet/SC node test client (bacnet-sim --sc-test wss://hub:port ...)
 // Connects to a hub as a node, step by step, and reports everything it sees: DNS, TCP, TLS (hub certificate chain, trust,
 // host name), the WebSocket upgrade (exact request and response), Connect-Request, heartbeat, Who-Is / I-Am and ReadProperty.
@@ -735,5 +885,5 @@ function signCsr(csrBytes, ca, days) {
   return issueCert({ subject, spki, issuer: ca.subject, issuerKey: ca.key, issuerSpki: ca.spki, days: days || 1825, ca: false });
 }
 
-module.exports = { testClient, watchTls, explainHandshake, FN, FN_NAME, ERR, CTRL, OPT, BCAST, HUB_PROTOCOL, ScError, decode, encode, result, Hub, randomVmac, parseVmac, parseUuid, vmacStr, uuidStr, hex,
+module.exports = { testClient, watchTls, explainHandshake, FN, FN_NAME, ERR, CTRL, OPT, BCAST, HUB_PROTOCOL, ScError, decode, encode, result, Hub, Node, randomVmac, parseVmac, parseUuid, vmacStr, uuidStr, hex,
   certs: { loadOrMakeCa, makeOperational, signCsr, localNames, pem, unpem, subjectDer } };
