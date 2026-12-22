@@ -505,10 +505,10 @@ function doAckAlarm(dev, c, a) {
   // AcknowledgeAlarm-Request: acknowledgingProcessIdentifier [0], eventObjectIdentifier [1], eventStateAcknowledged [2],
   // timeStamp [3], acknowledgmentSource [4], timeOfAcknowledgment [5]
   const r = new B.Reader(a.data); ctxUint(0, r); const oid = ctxOid(1, r), st = ctxUint(2, r);
+  const o = findObj(dev, oid); if (!o) throw new B.Err('error', 1, 31); if (!o.ev) throw new B.Err('error', 2, 37);
   let ts = null, source = '';
   let t = r.tag(); if (!(t.ctx && t.num === 3 && t.open)) throw new B.Err('reject', 5); ts = readTimeStamp(r);
   if (!r.eof()) { t = r.tag(); if (t.ctx && t.num === 4) { const v = r.raw(t.len); source = v.slice(1).toString(v[0] === 0 ? 'utf8' : 'latin1'); } }
-  const o = findObj(dev, oid); if (!o) throw new B.Err('error', 1, 31); if (!o.ev) throw new B.Err('error', 2, 37);
   if (st > 4) throw new B.Err('error', 5, 73);                                     // not a state these objects can be in
   const idx = transOf(st), ev = o.ev, what = TRANS_NAME[idx] + ' (' + (STATE_NAME[st] || st) + ')';
   if (!ev.ack[idx]) {
