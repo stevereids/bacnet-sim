@@ -23,7 +23,7 @@ S.cfg = S.cfg || { network: __NETWORK__, localWhoIs: true };   // virtual BACnet
 S.bind = S.bind || {}; S.alarmQ = S.alarmQ || []; S.askAt = S.askAt || {};   // device bindings learned from I-Am; queued event notifications awaiting address resolution
 S.fdt = S.fdt || []; S.fd = S.fd || { enabled: true, max: 32 };   // BBMD foreign device table (not persisted: clients re-register)
 const out = [[], [], []];
-const ORDER = ['AI', 'AO', 'AV', 'BI', 'BO', 'BV', 'MSI', 'MSO', 'MSV', 'NC', 'SCH', 'TL', 'CAL', 'EE', 'LP', 'LSP', 'LSZ', 'ACC', 'AD', 'AP'];
+const ORDER = ['AI', 'AO', 'AV', 'BI', 'BO', 'BV', 'MSI', 'MSO', 'MSV', 'NC', 'SCH', 'TL', 'CAL', 'EE', 'LP', 'LSP', 'LSZ', 'ACC', 'AD', 'AP', 'BSV', 'CSV', 'DPV', 'DV', 'DTPV', 'DTV', 'IV', 'LAV', 'OSV', 'PIV', 'TPV', 'TV', 'TLM', 'EL', 'SV', 'NP'];
 const SVC = { 27: 'LifeSafetyOperation', 26: 'ReadRange', 0: 'AcknowledgeAlarm', 29: 'GetEventInformation', 5: 'SubscribeCOV', 12: 'ReadProperty', 14: 'ReadPropertyMultiple', 15: 'WriteProperty' };
 const isAn = t => t === 'AI' || t === 'AO' || t === 'AV';
 const isBin = t => t === 'BI' || t === 'BO' || t === 'BV';
@@ -34,7 +34,7 @@ const pvOf = o => { if (o.pa) { for (const v of o.pa) if (v !== null && v !== un
 const flagsOf = o => [!!(o.ev && o.ev.state), !!o.fault, false, !!o.oos];   // in-alarm follows the intrinsic event state
 const evState = o => (o.ev ? o.ev.state : 0);   // 0 normal, 2 offnormal, 3 high-limit, 4 low-limit
 const XENC = { CAL: E.bool, EE: E.real, LP: E.real, LSP: E.enum, LSZ: E.enum, ACC: E.uint, AD: E.enum };
-const encVal = (o, v) => XENC[o.t] ? XENC[o.t](v) : isAn(o.t) ? E.real(v) : isBin(o.t) ? E.enum(v) : E.uint(v);
+const encVal = (o, v) => VK[o.t] ? encV(o, v) : XENC[o.t] ? XENC[o.t](v) : isAn(o.t) ? E.real(v) : isBin(o.t) ? E.enum(v) : E.uint(v);
 
 // ------------------------------------------------------------- logging / tx
 function log(dir, svc, src, dst, info) {
@@ -73,12 +73,17 @@ const REQ = {
   BI: [75, 77, 79, 85, 111, 36, 81, 84, 6, 35, 72, 113, 17, 0, 130], BO: [75, 77, 79, 85, 111, 36, 81, 84, 87, 104], BV: [75, 77, 79, 85, 111, 36, 81],
   MSI: [75, 77, 79, 85, 111, 36, 81, 74], MSO: [75, 77, 79, 85, 111, 36, 81, 74, 87, 104], MSV: [75, 77, 79, 85, 111, 36, 81, 74],
   NC: [75, 77, 79, 17, 86, 1, 102],
-  TL: [75, 77, 79, 133, 144, 126, 141, 145, 197, 111, 36, 137, 140, 136, 17, 35, 72, 0, 130], SCH: [75, 77, 79, 85, 32, 174, 54, 88, 111, 103, 81],
+  TL: [75, 77, 79, 133, 144, 126, 141, 145, 197, 111, 36, 137, 140, 173, 17, 35, 72, 0, 130],
+  TLM: [75, 77, 79, 111, 36, 103, 133, 132, 197, 134, 144, 126, 141, 145],
+  EL: [75, 77, 79, 111, 36, 103, 133, 144, 126, 141, 145], SCH: [75, 77, 79, 85, 32, 174, 54, 88, 111, 103, 81],
   DEV: [75, 77, 79, 112, 121, 120, 70, 44, 12, 98, 139, 97, 96, 76, 62, 107, 11, 73, 155, 30]
 };
 function propIds(o, which) {
-  if (XO[o.t]) { const x = XREQ[o.t], opt = x[1].filter(p => !(p === 185 && !o.pre)); return which === 105 ? x[0] : which === 80 ? opt : x[0].concat(opt); }
-  const req = REQ[o.t].slice(); let opt = o.t === 'DEV' ? [28, 56, 57, 119, 24] : o.t === 'NC' ? [28] : o.t === 'TL' ? [28, 142, 143, 132, 134] : o.t === 'SCH' ? [28, 123, 38] : [28, 103];
+  if (XO[o.t]) {
+    const x = XREQ[o.t], req = x[0].concat([371]), opt = (o.t === 'NP' ? npOpt(o) : x[1]).filter(p => !(p === 185 && !o.pre) && !(p === 343 && !(o.bitText && o.bitText.length)));
+    return which === 105 ? req : which === 80 ? opt : req.concat(opt);
+  }
+  const req = REQ[o.t].concat([371]); let opt = o.t === 'DEV' ? [28, 56, 57, 119, 24] : o.t === 'NC' ? [28] : o.t === 'TL' ? [28, 142, 143, 132, 134] : o.t === 'TLM' ? [28, 142, 143, 137, 140, 173, 17, 35, 72, 0, 130] : o.t === 'EL' ? [28, 142, 143, 137, 140, 173, 17, 35, 72, 0, 130] : o.t === 'SCH' ? [28, 123, 38] : [28, 103];
   if (isAn(o.t)) opt.push(22); if (o.t === 'AI') opt.push(106);
   if (o.t === 'BI' || o.t === 'BO' || o.t === 'BV') opt.push(4, 46);
   if (isMs(o.t)) opt.push(110);
@@ -86,7 +91,7 @@ function propIds(o, which) {
   return which === 105 ? req : which === 80 ? opt : req.concat(opt);
 }
 const SERVICES = (() => { const a = Array(41).fill(false); [0, 1, 2, 5, 12, 14, 15, 26, 27, 28, 29, 34, 35, 39].forEach(i => a[i] = true); return a; })();
-const OBJTYPES = (() => { const a = Array(34).fill(false); [0, 1, 2, 3, 4, 5, 6, 8, 9, 12, 13, 14, 15, 17, 19, 20, 21, 22, 23, 30, 33].forEach(i => a[i] = true); return a; })();
+const OBJTYPES = (() => { const a = Array(60).fill(false); [0, 1, 2, 3, 4, 5, 6, 8, 9, 12, 13, 14, 15, 17, 19, 20, 21, 22, 23, 25, 27, 29, 30, 33, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 56].forEach(i => a[i] = true); return a; })();
 
 function getProp(dev, o, pid) {
   const T = o.t;
@@ -110,6 +115,7 @@ function getProp(dev, o, pid) {
   }
   if (XO[T]) return xoProp(dev, o, pid);
   if (T === 'TL') return tlProp(dev, o, pid);
+  if (T === 'TLM' || T === 'EL') return logProp(dev, o, pid);
   if (T === 'SCH') return schProp(dev, o, pid);
   if (T === 'NC') {
     switch (pid) {
@@ -156,7 +162,7 @@ function getProp(dev, o, pid) {
   throw new B.Err('error', 2, 32);
 }
 function propRead(dev, o, pid, idx) {
-  const r = getProp(dev, o, pid);
+  const r = pid === 371 ? { a: propIds(o, 8).filter(p => p !== 75 && p !== 77 && p !== 79 && p !== 371).map(p => E.enum(p)) } : getProp(dev, o, pid);   // Property_List
   if (r.a) {
     if (idx === undefined) return Buffer.concat(r.a);
     if (idx === 0) return E.uint(r.a.length);
@@ -234,7 +240,8 @@ function doWP(dev, c, a) {
   const vals = []; let dests = null, sp = null;
   if (pid === 123) sp = parseWeekly(r);
   else if (pid === 38 && idx !== 0) sp = parseExceptions(r);
-  else if (pid === 54) sp = parseRefs(r);
+  else if (pid === 54 || pid === 132) sp = parseRefs(r);
+  else if (pid === 211) sp = parseDevObjRefs(r);
   else if (pid === 23) sp = parseCal(r);
   else if (pid === 102) { dests = []; for (; ;) { const p = r.peekTag(); if (!p) throw new B.Err('reject', 4); if (p.ctx && p.close && p.num === 3) { r.tag(); break; } dests.push(readDest(r)); } }
   else for (; ;) { const p = r.peekTag(); if (!p) throw new B.Err('reject', 4); if (p.ctx && p.close && p.num === 3) { r.tag(); break; } vals.push(r.app()); }
@@ -247,8 +254,8 @@ function doWP(dev, c, a) {
     xoWrite(dev, o, pid, idx, vals, sp, prio); S.dirty = true; afterChange(dev, o);
     return { apdu: B.apdu.simpleAck(a.invoke, 15), info: oname(o, pid, idx) + (vals.length === 1 && vals[0] ? ' = ' + (vals[0].t === 'null' ? 'NULL' : vals[0].v) : '') + (prio ? ' @' + prio : '') };
   }
-  if (o.t === 'TL' || o.t === 'SCH') {
-    tlSchWrite(dev, o, pid, idx, vals, sp);
+  if (o.t === 'TL' || o.t === 'SCH' || o.t === 'TLM' || o.t === 'EL') {
+    if (o.t === 'TLM' || o.t === 'EL') logWrite(dev, o, pid, idx, vals, sp); else tlSchWrite(dev, o, pid, idx, vals, sp);
     S.dirty = true; afterChange(dev, o);
     return { apdu: B.apdu.simpleAck(a.invoke, 15), info: oname(o, pid, idx) };
   }
@@ -323,7 +330,8 @@ function mkNC(i) {
     prio: i === 1 ? [100, 100, 200] : i === 2 || i === 3 ? [192, 192, 224] : [255, 255, 255], ack: i === 1 ? [true, true, false] : [false, false, false], rcpt: [] };
 }
 function ensureAlarmObjs(dev) {
-  for (const o of dev.objs) { initAlarm(o); if (XO[o.t]) xoInit(o); }
+  for (const o of dev.objs) { initAlarm(o); if (XO[o.t]) xoInit(o); if (o.t === 'TLM' || o.t === 'EL') initLog(o, dev); }
+  if (!dev.noAutoNP && !dev.objs.some(x => x.t === 'NP')) dev.objs.push(mkXO('NP', 1));      // every device describes its network port
   // one trend log and one schedule per device, unless the user chose the number (device counts) or deleted them
   if (!dev.noAutoTL && !dev.objs.some(x => x.t === 'TL')) dev.objs.push(mkTL(1, dev));
   if (!dev.noAutoSCH && !dev.objs.some(x => x.t === 'SCH')) dev.objs.push(mkSCH(1));
@@ -426,7 +434,7 @@ function raise(dev, o, from, to, idx, now, nc, br) {
   let evType, vals, text;
   if (br) {
     evType = 10;                                                                      // BUFFER_READY
-    vals = Buffer.concat([E.open(10), E.open(0), E.objId(20, o.i, 0), E.enum(131, 1), E.objId(8, dev.inst, 3), E.close(0), E.uint(br.prev, 1), E.uint(br.cur, 2), E.close(10)]);
+    vals = Buffer.concat([E.open(10), E.open(0), E.objId(OT[o.t], o.i, 0), E.enum(131, 1), E.objId(8, dev.inst, 3), E.close(0), E.uint(br.prev, 1), E.uint(br.cur, 2), E.close(10)]);
     text = key(o) + ' ' + o.name + ': buffer ready, ' + br.n + ' new records (sequence ' + (br.prev + 1) + ' to ' + br.cur + ')';
   } else if (isOOR(o)) {
     evType = 5;                                                                       // OUT_OF_RANGE
@@ -439,6 +447,7 @@ function raise(dev, o, from, to, idx, now, nc, br) {
   if (!text) text = key(o) + ' ' + o.name + ': ' + STATE_NAME[from] + ' to ' + STATE_NAME[to] + ' (value ' + pv + ')';
   const body = proc => Buffer.concat([E.uint(proc, 0), E.objId(8, dev.inst, 1), E.objId(OT[o.t], o.i, 2), E.open(3), tsChoice(now), E.close(3), E.uint(nc.nc, 4), E.uint(nc.prio[idx], 5), E.enum(evType, 6), E.str(text, 7),
     E.enum(o.notify, 8), E.bool(!!nc.ack[idx], 9), E.enum(from, 10), E.enum(to, 11), E.open(12), vals, E.close(12)]);
+  if (o.t !== 'EL') elLog(dev, body(0), text);
   let n = 0;
   for (const d of nc.rcpt) {
     if (!d.trans[idx] || !d.days[wd] || sec < ts(d.from) || sec > ts(d.to) + 1) continue;
@@ -530,6 +539,7 @@ function raiseAck(dev, o, st, idx, source) {
   const text = key(o) + ' ' + o.name + ': ' + (STATE_NAME[st] || st) + ' acknowledged' + (source ? ' by ' + source : '');
   const body = proc => Buffer.concat([E.uint(proc, 0), E.objId(8, dev.inst, 1), E.objId(OT[o.t], o.i, 2), E.open(3), tsChoice(o.ev.ts[idx]), E.close(3), E.uint(nc.nc, 4),
     E.uint(nc.prio[idx], 5), E.enum(evTypeOf(o), 6), E.str(text, 7), E.enum(2, 8), E.enum(st, 11)]);
+  elLog(dev, body(0), text);
   let n = 0;
   for (const d of nc.rcpt) {
     if (!d.trans[idx] || !d.days[wd] || sec < ts(d.from) || sec > ts(d.to) + 1) continue;
@@ -568,7 +578,7 @@ function covScan(dev, o) {
   const k = key(o), pv = pvOf(o), fl = flagsOf(o).join();
   for (const s of S.subs) {
     if (s.dev !== dev.inst || s.obj !== k) continue;
-    const chg = (isAn(o.t) || o.t === 'LP') ? (o.covInc > 0 ? Math.abs(pv - s.lastPv) >= o.covInc : pv !== s.lastPv) : pv !== s.lastPv;
+    const chg = (isAn(o.t) || o.t === 'LP' || numV(o.t)) ? (o.covInc > 0 ? Math.abs(pv - s.lastPv) >= o.covInc : pv !== s.lastPv) : JSON.stringify(pv) !== JSON.stringify(s.lastPv);
     if (chg || fl !== s.lastFl) covNotify(dev, o, s);
   }
 }
@@ -698,7 +708,7 @@ function tlProp(dev, o, pid) {
     case 111: return { b: E.bits([false, false, false, false]) }; case 36: return { b: E.enum(0) };
     case 142: return { b: dtEnc(o.start) }; case 143: return { b: dtEnc(o.stop) }; case 134: return { b: E.uint(o.intv) };
     case 132: { const s = o.src ? o.src.split(':') : null; return { b: encRef(s ? { type: OT[s[0]], inst: Number(s[1]) } : { type: 0, inst: 4194303 }) }; }
-    case 137: return { b: E.uint(o.thr) }; case 140: return { b: E.uint(o.rsn) }; case 136: return { b: E.uint(o.lastN) };
+    case 137: return { b: E.uint(o.thr) }; case 140: return { b: E.uint(o.rsn) }; case 173: return { b: E.uint(o.lastN) };
     case 17: return { b: E.uint(o.ncls) }; case 35: return { b: E.bits(o.evEn) }; case 72: return { b: E.enum(o.notify) };
     case 0: return { b: E.bits([true, true, true]) }; case 130: return { a: o.ts.map(tsChoice) };
     case 131: throw new B.Err('error', 2, 27);            // Log_Buffer is only readable through ReadRange
@@ -709,7 +719,8 @@ function doReadRange(dev, c, a) {
   const r = new B.Reader(a.data);
   const oid = ctxOid(0, r), pid = ctxUint(1, r), idx = optCtxUint(2, r);
   const o = findObj(dev, oid); if (!o) throw new B.Err('error', 1, 31);
-  if (o.t !== 'TL' || pid !== 131) { if (!(o.t === 'TL' && pid !== 131)) getProp(dev, o, pid); throw new B.Err('error', 2, 22); }   // unknown property, or not a list
+  if (!isLog(o.t) || pid !== 131) { if (!(isLog(o.t) && pid !== 131)) getProp(dev, o, pid); throw new B.Err('error', 2, 22); }   // unknown property, or not a list
+  const enc = o.t === 'TL' ? encRec : encRecM;
   if (idx !== undefined) throw new B.Err('error', 2, 50);
   let rg = null;
   if (!r.eof()) {
@@ -732,8 +743,8 @@ function doReadRange(dev, c, a) {
     }
   }
   const budget = Math.min(a.maxApdu || 1476, 1476) - 40, items = []; let used = 0;
-  if (!back) { for (let i = s; i <= e; i++) { const b = encRec(o.buf[i]); if (used + b.length > budget) { e = i - 1; break; } items.push(b); used += b.length; } }
-  else { for (let i = e; i >= s; i--) { const b = encRec(o.buf[i]); if (used + b.length > budget) { s = i + 1; break; } items.unshift(b); used += b.length; } }
+  if (!back) { for (let i = s; i <= e; i++) { const b = enc(o.buf[i]); if (used + b.length > budget) { e = i - 1; break; } items.push(b); used += b.length; } }
+  else { for (let i = e; i >= s; i--) { const b = enc(o.buf[i]); if (used + b.length > budget) { s = i + 1; break; } items.unshift(b); used += b.length; } }
   const has = items.length > 0, more = back ? s > 0 : e < n - 1;
   const data = [E.objId(oid.type, oid.inst, 0), E.enum(131, 1), E.bits([has && s === 0, has && e === n - 1, more], 3), E.uint(items.length, 4), E.open(5), ...items, E.close(5)];
   if (has) data.push(E.uint(firstSeq + s, 6));
@@ -1004,8 +1015,10 @@ function rx(msg) {
 // ------------------------------------------------------------- more object types
 // Calendar (6), Event Enrollment (9), Loop (12), Life Safety Point (21), Life Safety Zone (22), Accumulator (23), Access Door (30), Access Point (33).
 // Every type has a defaults function (XD); xoInit() fills in whatever a state file or an EDE import leaves out, so older files keep loading.
-const XN = { CAL: 'Calendar', EE: 'EventEnrollment', LP: 'Loop', LSP: 'LifeSafetyPoint', LSZ: 'LifeSafetyZone', ACC: 'Accumulator', AD: 'AccessDoor', AP: 'AccessPoint' };
-const XO = { CAL: 1, EE: 1, LP: 1, LSP: 1, LSZ: 1, ACC: 1, AD: 1, AP: 1 };
+const XN = { CAL: 'Calendar', EE: 'EventEnrollment', LP: 'Loop', LSP: 'LifeSafetyPoint', LSZ: 'LifeSafetyZone', ACC: 'Accumulator', AD: 'AccessDoor', AP: 'AccessPoint',
+  BSV: 'BitStringValue', CSV: 'CharacterStringValue', DPV: 'DatePatternValue', DV: 'DateValue', DTPV: 'DateTimePatternValue', DTV: 'DateTimeValue', IV: 'IntegerValue', LAV: 'LargeAnalogValue',
+  OSV: 'OctetStringValue', PIV: 'PositiveIntegerValue', TPV: 'TimePatternValue', TV: 'TimeValue', SV: 'StructuredView', NP: 'NetworkPort' };
+const XO = { CAL: 1, EE: 1, LP: 1, LSP: 1, LSZ: 1, ACC: 1, AD: 1, AP: 1, BSV: 1, CSV: 1, DPV: 1, DV: 1, DTPV: 1, DTV: 1, IV: 1, LAV: 1, OSV: 1, PIV: 1, TPV: 1, TV: 1, SV: 1, NP: 1 };
 const noEv = () => ({ state: 0, ack: [true, true, true], ts: [null, null, null], pend: null });
 const XD = {
   CAL: () => ({ desc: 'Calendar', entries: [], value: false, oos: false, fault: false }),
@@ -1015,10 +1028,16 @@ const XD = {
   LSZ: () => ({ desc: 'Life safety zone', value: 0, tracking: 0, mode: 1, accepted: [0, 1, 2], silenced: 0, opExp: 0, members: [], oos: false, fault: false }),
   ACC: () => ({ desc: 'Pulse accumulator', value: 0, units: 95, max: 65535, scale: { k: 'float', v: 1 }, rate: 0, lim: 60, vbc: 0, vset: 0, oos: false, fault: false }),
   AD: () => ({ desc: 'Access door', pa: Array(16).fill(null), rd: 0, doorStatus: 0, lockStatus: 0, secured: 0, lockFault: false, pulse: 30, ext: 100, delay: 0, tooLong: 300, members: [], oos: false, fault: false }),
-  AP: () => ({ desc: 'Access point', authStatus: 1, policy: 0, nPolicies: 1, authMode: 0, evt: 0, tag: 0, evtTime: null, cred: '', doors: [], prio: 15, oos: false, fault: false })
+  AP: () => ({ desc: 'Access point', authStatus: 1, policy: 0, nPolicies: 1, authMode: 0, evt: 0, tag: 0, evtTime: null, cred: '', doors: [], prio: 15, oos: false, fault: false }),
+  SV: () => ({ desc: 'Structured view', nodeType: 8, nodeSubtype: '', subs: [], annots: [] }),
+  NP: () => ({ desc: 'Network port', ntype: 'virtual', netnum: null, ip: '0.0.0.0', mask: '255.255.255.0', gw: '0.0.0.0', dns: [], udp: 47808, ipMode: 0, mac: '', maxMaster: 127, maxInfo: 1, speed: 0, oos: false, fault: false })
 };
+const VK_DESC = { BSV: 'Bit string value', CSV: 'Text value', DPV: 'Date pattern value', DV: 'Date value', DTPV: 'Date-time pattern value', DTV: 'Date-time value', IV: 'Integer value', LAV: 'Large analog value', OSV: 'Octet string value', PIV: 'Positive integer value', TPV: 'Time pattern value', TV: 'Time value' };
+for (const t of Object.keys(VK_DESC))
+  XD[t] = () => Object.assign({ desc: VK_DESC[t], pa: Array(16).fill(null), rd: vDefault(t), oos: false, fault: false }, numV(t) ? { units: 95, covInc: t === 'LAV' ? 1 : 1 } : {}, t === 'BSV' ? { bitText: [] } : {});
 function xoInit(o) {
   const d = XD[o.t](); for (const k of Object.keys(d)) if (o[k] === undefined) o[k] = d[k];
+  if (o.pvText !== undefined) { try { o.rd = vParse(o, o.pvText); } catch (e) { /* EDE default not understood: keep the built-in one */ } delete o.pvText; }
   if (o.name === undefined) o.name = XN[o.t] + '_' + o.i;
   if (o.t === 'CAL') xoTick(null, o, Date.now(), 0);
 }
@@ -1105,7 +1124,9 @@ const XREQ = {
   LSZ: [[75, 77, 79, 85, 164, 111, 36, 81, 160, 175, 163, 161, 165], [28, 103]],
   ACC: [[75, 77, 79, 85, 111, 36, 81, 187, 117, 65], [28, 103, 182, 185, 186, 190, 191]],
   AD: [[75, 77, 79, 85, 111, 36, 81, 87, 104, 231, 233, 235, 228, 230, 227, 232, 229], [28, 103]],
-  AP: [[75, 77, 79, 111, 36, 81, 260, 255, 289, 261, 247, 322, 250, 249, 246, 88], [28, 103]]
+  AP: [[75, 77, 79, 111, 36, 81, 260, 255, 289, 261, 247, 322, 250, 249, 246, 88], [28, 103]],
+  SV: [[75, 77, 79, 208, 211], [28, 207, 210]],
+  NP: [[75, 77, 79, 111, 103, 81, 427, 482, 425, 426, 416, 399, 420], []]
 };
 const xoEvState = o => (o.ev ? o.ev.state : 0);
 function xoProp(dev, o, pid) {
@@ -1113,8 +1134,11 @@ function xoProp(dev, o, pid) {
   switch (pid) {
     case 75: return { b: E.objId(OT[T], o.i) }; case 77: return { b: E.str(o.name) }; case 79: return { b: E.enum(OT[T]) }; case 28: return { b: E.str(o.desc || '') };
     case 111: return { b: E.bits(flagsOf(o)) }; case 36: return { b: E.enum(xoEvState(o)) }; case 103: return { b: E.enum(o.fault ? 7 : 0) };
-    case 81: if (T !== 'CAL' && T !== 'EE') return { b: E.bool(!!o.oos) }; throw bad();
+    case 81: if (T !== 'CAL' && T !== 'EE' && T !== 'SV') return { b: E.bool(!!o.oos) }; throw bad();
   }
+  if (VK[T]) return valProp(o, pid);
+  if (T === 'SV') return svProp(o, pid);
+  if (T === 'NP') return npProp(dev, o, pid);
   switch (T) {
     case 'CAL':
       if (pid === 85) return { b: E.bool(!!o.value) };
@@ -1185,9 +1209,12 @@ function xoWrite(dev, o, pid, idx, vals, sp, prio) {
   const un = (lo, hi) => { const x = need('unsigned'); if (x < lo || x > hi) throw bad(37); return x; };
   const re = () => need('real');
   if (pid === 23 && T === 'CAL') { o.entries = sp; xoTick(dev, o, Date.now(), 0); return; }
+  if (T === 'SV' && (pid === 211 || pid === 210)) return svWrite(o, pid, idx, vals, sp);
+  if (VK[T] && pid !== 28 && pid !== 81) return valWrite(o, pid, idx, vals, prio);
   if (vals.length !== 1) throw bad(37);
   if (pid === 28) { o.desc = need('string'); return; }
-  if (pid === 81 && T !== 'CAL' && T !== 'EE') { o.oos = need('boolean'); return; }
+  if (pid === 81 && T !== 'CAL' && T !== 'EE' && T !== 'SV') { o.oos = need('boolean'); return; }
+  if (T === 'SV') return svWrite(o, pid, idx, vals, sp);
   switch (T) {
     case 'EE': if (pid === 17) { o.ncls = un(0, 4194303); return; } if (pid === 35) { o.evEn = bitsOf(v, 3); return; } if (pid === 72) { o.notify = en(1); return; } break;
     case 'LP':
@@ -1294,10 +1321,26 @@ function xoJson(o) {
   if (o.t === 'AD') { j.priorityArray = j.pa; delete j.pa; j.command = pvOf(o); }
   if (o.t === 'LP') j.controlledValue = o._cvv;
   if (o.ev) j.eventState = STATE_NAME[o.ev.state];
+  if (VK[o.t]) {
+    delete j.pa; delete j.rd; j.presentValue = vText(o, pvOf(o)); j.relinquishDefault = vText(o, o.rd);
+    const p = o.pa.findIndex(v => v !== null && v !== undefined); j.activePriority = p < 0 ? null : p + 1;
+    j.priorityArray = o.pa.map(v => vText(o, v));
+    return { object: key(o), type: XN[o.t], fields: j, settable: ['name', 'desc', 'value', 'release', 'relinquishDefault', 'command', 'oos', 'fault'].concat(numV(o.t) ? ['units', 'covInc'] : [], o.t === 'BSV' ? ['bitText'] : []),
+      format: { bits: '"10110000" (first bit first)', str: 'any text', date: VPAT[o.t] ? 'YYYY-MM-DD with * / odd / even / last, optional weekday ("*-*-* Mon")' : 'YYYY-MM-DD', time: VPAT[o.t] ? 'hh:mm:ss with * for any part' : 'hh:mm:ss',
+        dt: VPAT[o.t] ? 'YYYY-MM-DD hh:mm:ss with * for any part' : 'YYYY-MM-DD hh:mm:ss', int: 'whole number', uint: 'whole number >= 0', double: 'number', oct: 'hex bytes, e.g. "0A1B2C"' }[VK[o.t]] };
+  }
+  if (o.t === 'SV') { j.nodeType = NODE_TYPES[o.nodeType] || o.nodeType; j.subordinates = o.subs.map((s0, i) => ({ object: s0, annotation: o.annots[i] || '' })); delete j.subs; delete j.annots; return { object: key(o), type: XN[o.t], fields: j, settable: ['name', 'desc', 'nodeType', 'nodeSubtype', 'subordinates'] }; }
+  if (o.t === 'NP') {
+    const f = { name: o.name, desc: o.desc, networkType: o.ntype, networkNumber: o.netnum === null ? S.cfg.network : o.netnum, macAddress: npMac(dev0(o), o).toString('hex'), linkSpeed: o.speed, oos: o.oos, fault: o.fault };
+    if (o.ntype === 'ipv4') Object.assign(f, { ipAddress: o.ip, subnetMask: o.mask, gateway: o.gw, dnsServers: o.dns, udpPort: o.udp, ipMode: ['normal', 'foreign', 'bbmd'][o.ipMode] });
+    if (o.ntype === 'mstp') Object.assign(f, { maxMaster: o.maxMaster, maxInfoFrames: o.maxInfo });
+    return { object: key(o), type: XN[o.t], fields: f, settable: ['name', 'desc', 'networkType', 'networkNumber', 'linkSpeed', 'oos', 'fault', 'ipAddress', 'subnetMask', 'gateway', 'dnsServers', 'udpPort', 'ipMode', 'macAddress', 'maxMaster', 'maxInfoFrames'] };
+  }
   return { object: key(o), type: XN[o.t], fields: j, settable: ['name', 'desc'].concat(Object.keys(XF[o.t]), o.t === 'CAL' ? ['dateList'] : [], o.t === 'AD' ? ['command', 'release'] : [], o.t === 'AP' ? ['accessEvent', 'credential'] : [], o.t === 'ACC' ? ['scale', 'prescale'] : []) };
 }
 function xoApply(dev, o, b) {
   const num = (v, n) => { const x = Number(v); if (v === '' || v === null || !isFinite(x)) throw new Error(n + ' must be a number'); return x; };
+  if (VK[o.t] || o.t === 'SV' || o.t === 'NP') return xoApply2(dev, o, b, num);
   const spec = XF[o.t];
   for (const k of Object.keys(b)) {
     const v = b[k];
@@ -1326,13 +1369,341 @@ function xoApply(dev, o, b) {
   if (o.t === 'LP') o._i = 0;                                                // retuning restarts the integrator
 }
 
+// ------------------------------------------------------------- value objects (types 39-50), Structured View (29), Network Port (56)
+// Value objects are commandable (16-level priority array). Stored values: bits = [bool], str = string, date/time = 4 bytes (255 = any),
+// dt = 8 bytes (date then time), int/uint/double = number, oct = hex string.
+const VK = { BSV: 'bits', CSV: 'str', DPV: 'date', DV: 'date', DTPV: 'dt', DTV: 'dt', IV: 'int', LAV: 'double', OSV: 'oct', PIV: 'uint', TPV: 'time', TV: 'time' };
+const VPAT = { DPV: 1, DTPV: 1, TPV: 1 };                                   // pattern objects: wildcards allowed
+const numV = t => t === 'IV' || t === 'PIV' || t === 'LAV';
+for (const t of Object.keys(VK)) XREQ[t] = [[75, 77, 79, 85, 111, 87, 104].concat(numV(t) ? [117] : []), [28, 36, 103, 81, 431].concat(numV(t) ? [22] : [], t === 'BSV' ? [343] : [], t === 'DTV' || t === 'DTPV' ? [344] : [])];
+function encV(o, v) {
+  switch (VK[o.t]) {
+    case 'bits': return E.bits(v); case 'str': return E.str(v); case 'date': return E.dateRaw(v); case 'time': return E.timeRaw(v);
+    case 'dt': return Buffer.concat([E.dateRaw(v.slice(0, 4)), E.timeRaw(v.slice(4, 8))]);
+    case 'int': return E.int(v); case 'uint': return E.uint(v); case 'double': return E.double(v); case 'oct': return E.octets(Buffer.from(v, 'hex'));
+  }
+  return E.null();
+}
+function vDefault(t) {
+  const n = new Date(), d = [n.getFullYear() - 1900, n.getMonth() + 1, n.getDate(), n.getDay() || 7], tm = [n.getHours(), n.getMinutes(), 0, 0];
+  switch (t) {
+    case 'BSV': return Array(8).fill(false); case 'CSV': return ''; case 'OSV': return '';
+    case 'DPV': return [255, 255, 255, 255]; case 'DV': return d; case 'DTPV': return [255, 255, 255, 255, 255, 255, 255, 255]; case 'DTV': return d.concat(tm);
+    case 'TPV': return [255, 255, 255, 255]; case 'TV': return tm;
+  }
+  return 0;
+}
+function vCheck(o, v, toErr) {                               // range checks; non-pattern dates/times may not hold wildcards
+  const k = VK[o.t], bad = m => toErr ? new Error(m) : new B.Err('error', 2, 37), pat = !!VPAT[o.t];
+  if (k === 'date' || k === 'dt') {
+    const d = v.slice(0, 4);
+    if (d.length !== 4) throw bad('a date needs 4 parts');
+    if (pat ? (d[1] !== 255 && (d[1] < 1 || d[1] > 14)) || (d[2] !== 255 && (d[2] < 1 || d[2] > 34)) || (d[3] !== 255 && (d[3] < 1 || d[3] > 7))
+      : d[0] === 255 || d[1] < 1 || d[1] > 12 || d[2] < 1 || d[2] > 31 || (d[3] !== 255 && (d[3] < 1 || d[3] > 7))) throw bad(XN[o.t] + ' ' + (pat ? 'date pattern is out of range' : 'needs a full date (wildcards only in the pattern value objects)'));
+  }
+  if (k === 'time' || k === 'dt') {
+    const t = k === 'dt' ? v.slice(4) : v;
+    if (t.length !== 4) throw bad('a time needs 4 parts');
+    const okp = (x, max) => (pat && x === 255) || (x >= 0 && x <= max);
+    if (!okp(t[0], 23) || !okp(t[1], 59) || !okp(t[2], 59) || !(t[3] === 255 || t[3] <= 99)) throw bad(XN[o.t] + ' ' + (pat ? 'time pattern is out of range' : 'needs a full time (wildcards only in the pattern value objects)'));
+  }
+  if (k === 'int' && (!Number.isInteger(v) || v < -2147483648 || v > 2147483647)) throw bad('integer value out of range');
+  if (k === 'uint' && (!Number.isInteger(v) || v < 0 || v > 4294967295)) throw bad('positive integer value out of range (0..4294967295)');
+  if (k === 'double' && typeof v !== 'number') throw bad('value must be a number');
+  if (k === 'str' && String(v).length > 1024) throw bad('text longer than 1024 characters');
+  if (k === 'oct' && (!/^([0-9a-f]{2})*$/.test(v) || v.length > 2048)) throw bad('octet string must be hex, at most 1024 bytes');
+  return v;
+}
+function vFromWire(o, vals) {                                // WriteProperty value(s) -> stored value, or null to relinquish
+  const bad = c => new B.Err('error', 2, c), k = VK[o.t];
+  if (vals.length === 1 && vals[0].t === 'null') return null;
+  if (k === 'dt') { if (vals.length !== 2 || vals[0].t !== 'date' || vals[1].t !== 'time') throw bad(9); return vCheck(o, [...vals[0].v, ...vals[1].v]); }
+  if (vals.length !== 1) throw bad(37);
+  const x = vals[0], want = { bits: 'bitstring', str: 'string', date: 'date', time: 'time', int: 'signed', uint: 'unsigned', double: 'double', oct: 'octets' }[k];
+  if (x.t !== want && !(k === 'int' && x.t === 'unsigned' && x.v <= 2147483647)) throw bad(9);
+  const v = k === 'bits' ? bitsOf(x, (x.v.length - 1) * 8 - x.v[0]) : k === 'date' || k === 'time' ? [...x.v] : k === 'oct' ? x.v.toString('hex') : x.v;
+  return vCheck(o, v);
+}
+const WDN = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const dPat = d => (d[0] === 255 ? '*' : d[0] + 1900) + '-' + (d[1] === 255 ? '*' : d[1] === 13 ? 'odd' : d[1] === 14 ? 'even' : two(d[1])) + '-' + (d[2] === 255 ? '*' : d[2] === 32 ? 'last' : d[2] === 33 ? 'odd' : d[2] === 34 ? 'even' : two(d[2]));
+const tPat = t => [t[0], t[1], t[2]].map(x => x === 255 ? '*' : two(x)).join(':') + (t[3] && t[3] !== 255 ? '.' + two(t[3]) : '');
+function vText(o, v) {                                       // stored value -> text for the web page / API
+  if (v === null || v === undefined) return null;
+  switch (VK[o.t]) {
+    case 'bits': return v.map(b => (b ? '1' : '0')).join('');
+    case 'date': return dPat(v) + (VPAT[o.t] && v[3] !== 255 ? ' ' + WDN[v[3]] : '');
+    case 'time': return tPat(v);
+    case 'dt': return dPat(v) + (VPAT[o.t] && v[3] !== 255 ? ' ' + WDN[v[3]] : '') + ' ' + tPat(v.slice(4));
+  }
+  return v;
+}
+function vParse(o, s) {                                      // text / JSON from the API -> stored value (throws Error with a hint)
+  const k = VK[o.t], txt = String(s).trim();
+  const date = str => {
+    const m = /^(\*|\d{4})-(\*|\d{1,2}|odd|even)-(\*|\d{1,2}|last|odd|even)(?:\s+(\*|mon|tue|wed|thu|fri|sat|sun))?$/i.exec(str);
+    if (!m) throw new Error('bad date "' + str + '": use YYYY-MM-DD' + (VPAT[o.t] ? ', with * for any part, odd/even months or days, "last" day, and an optional weekday (for example *-*-* Mon)' : ''));
+    const y = m[1] === '*' ? 255 : Number(m[1]) - 1900, mo = m[2] === '*' ? 255 : /odd/i.test(m[2]) ? 13 : /even/i.test(m[2]) ? 14 : Number(m[2]);
+    const d = m[3] === '*' ? 255 : /last/i.test(m[3]) ? 32 : /odd/i.test(m[3]) ? 33 : /even/i.test(m[3]) ? 34 : Number(m[3]);
+    let dow = m[4] && m[4] !== '*' ? WDN.findIndex(w => w.toLowerCase() === m[4].toLowerCase()) : 255;
+    if (dow === 255 && y !== 255 && mo <= 12 && d <= 31) dow = new Date(y + 1900, mo - 1, d).getDay() || 7;
+    return [y, mo, d, dow];
+  };
+  const time = str => {
+    const m = /^(\*|\d{1,2}):(\*|\d{1,2})(?::(\*|\d{1,2})(?:\.(\*|\d{1,2}))?)?$/.exec(str);
+    if (!m) throw new Error('bad time "' + str + '": use hh:mm or hh:mm:ss' + (VPAT[o.t] ? ', with * for any part' : ''));
+    const f = (x, dflt) => x === undefined ? dflt : x === '*' ? 255 : Number(x);
+    return [f(m[1]), f(m[2]), f(m[3], 0), f(m[4], 0)];
+  };
+  let v;
+  switch (k) {
+    case 'bits': v = Array.isArray(s) ? s.map(Boolean) : /^[01]+$/.test(txt.replace(/\s/g, '')) ? [...txt.replace(/\s/g, '')].map(c => c === '1') : null;
+      if (!v || !v.length || v.length > 256) throw new Error('bit string: give 1 to 256 bits as "10110000" or [true,false,...]'); break;
+    case 'str': v = String(s); break;
+    case 'oct': v = txt.replace(/[\s:.-]/g, '').toLowerCase(); if (!/^([0-9a-f]{2})*$/.test(v)) throw new Error('octet string: give hex bytes such as "0A1B2C" or "0a:1b:2c"'); break;
+    case 'date': v = date(txt); break;
+    case 'time': v = time(txt); break;
+    case 'dt': { const m = /^(\S+(?:\s+(?:\*|mon|tue|wed|thu|fri|sat|sun))?)[\sT]+(\S+)$/i.exec(txt); if (!m) throw new Error('bad date-time "' + txt + '": use YYYY-MM-DD hh:mm:ss'); v = date(m[1]).concat(time(m[2])); break; }
+    default: { v = Number(s); if (s === '' || s === null || typeof s === 'boolean' || !isFinite(v)) throw new Error(XN[o.t] + ' value must be a number'); }
+  }
+  return vCheck(o, v, true);
+}
+function valProp(o, pid) {
+  switch (pid) {
+    case 85: return { b: encV(o, pvOf(o)) };
+    case 87: return { a: o.pa.map(v => (v === null || v === undefined ? E.null() : encV(o, v))) };
+    case 104: return { b: encV(o, o.rd) };
+    case 431: { const p = o.pa.findIndex(v => v !== null && v !== undefined); return { b: p < 0 ? E.null() : E.uint(p + 1) }; }
+    case 117: if (numV(o.t)) return { b: E.enum(o.units) }; break;
+    case 22: if (numV(o.t)) return { b: o.t === 'LAV' ? E.double(o.covInc) : E.uint(Math.round(o.covInc)) }; break;
+    case 343: if (o.t === 'BSV' && o.bitText && o.bitText.length) return { a: o.bitText.map(x => E.str(x)) }; break;
+    case 344: if (o.t === 'DTV' || o.t === 'DTPV') return { b: E.bool(false) }; break;                 // Is_UTC: local time
+  }
+  throw new B.Err('error', 2, 32);
+}
+function valWrite(o, pid, idx, vals, prio) {
+  const bad = c => new B.Err('error', 2, c);
+  switch (pid) {
+    case 85: { const p = prio === undefined ? 16 : prio; if (p < 1 || p > 16) throw bad(37); o.pa[p - 1] = vFromWire(o, vals); return; }
+    case 87: if (idx === undefined || idx < 1 || idx > 16) throw bad(idx === undefined ? 40 : 42); o.pa[idx - 1] = vFromWire(o, vals); return;
+    case 104: { const v = vFromWire(o, vals); if (v === null) throw bad(9); o.rd = v; return; }
+    case 22: if (numV(o.t)) { const x = vals[0]; if (vals.length !== 1 || !x || (o.t === 'LAV' ? x.t !== 'double' : x.t !== 'unsigned')) throw bad(9); if (x.v < 0) throw bad(37); o.covInc = x.v; return; } break;
+  }
+  throw bad(40);
+}
+
+// ---- Structured View: Subordinate_List entries are "AI:1" (this device) or "1002/AI:1" (another device)
+const NODE_TYPES = ['unknown', 'system', 'network', 'device', 'organizational', 'area', 'equipment', 'point', 'collection', 'property', 'functional', 'other', 'subsystem', 'building', 'floor', 'section', 'module', 'tree', 'member', 'protocol', 'room', 'zone'];
+const subRef = s => { const m = /^(?:(\d+)\/)?([A-Z]+):(\d+)$/.exec(String(s || '').trim()); return m && OT[m[2]] !== undefined ? { dev: m[1] === undefined ? undefined : Number(m[1]), type: OT[m[2]], inst: Number(m[3]) } : null; };
+const encSub = s => { const r = subRef(s) || { type: 0, inst: 4194303 }; return Buffer.concat([r.dev !== undefined ? E.objId(8, r.dev, 0) : Buffer.alloc(0), E.objId(r.type, r.inst, 1)]); };
+function parseDevObjRefs(r) {                               // list of BACnetDeviceObjectReference up to the closing [3]
+  const out = [];
+  for (; ;) {
+    const p = r.peekTag(); if (!p) throw new B.Err('reject', 4);
+    if (p.ctx && p.close && p.num === 3) { r.tag(); return out; }
+    let t = r.tag(), devI;
+    if (t.ctx && t.num === 0) { devI = r.objid(t).inst; t = r.tag(); }
+    if (!(t.ctx && t.num === 1)) throw new B.Err('reject', 4);
+    const oid = r.objid(t), tn = OTN[oid.type];
+    if (!tn) throw new B.Err('error', 2, 37);
+    out.push((devI !== undefined ? devI + '/' : '') + tn + ':' + oid.inst);
+  }
+}
+function svProp(o, pid) {
+  switch (pid) {
+    case 208: return { b: E.enum(o.nodeType) }; case 207: return { b: E.str(o.nodeSubtype || '') };
+    case 211: return { a: o.subs.map(encSub) };
+    case 210: return { a: o.subs.map((_, i) => E.str(o.annots[i] || '')) };
+  }
+  throw new B.Err('error', 2, 32);
+}
+function svWrite(o, pid, idx, vals, sp) {
+  const bad = c => new B.Err('error', 2, c), v = vals[0];
+  switch (pid) {
+    case 208: if (!v || v.t !== 'enumerated') throw bad(9); if (v.v >= NODE_TYPES.length) throw bad(37); o.nodeType = v.v; return;
+    case 207: if (!v || v.t !== 'string') throw bad(9); o.nodeSubtype = v.v; return;
+    case 211:
+      if (idx === undefined) { o.subs = sp; o.annots = o.annots.slice(0, sp.length); return; }
+      if (idx === 0) throw bad(40);
+      if (idx > o.subs.length) throw bad(42); if (sp.length !== 1) throw bad(37); o.subs[idx - 1] = sp[0]; return;
+    case 210:
+      if (idx === undefined) { if (vals.some(x => x.t !== 'string')) throw bad(9); if (vals.length !== o.subs.length) throw bad(37); o.annots = vals.map(x => x.v); return; }
+      if (idx < 1 || idx > o.subs.length) throw bad(42); if (!v || v.t !== 'string') throw bad(9); o.annots[idx - 1] = v.v; return;
+  }
+  throw bad(40);
+}
+const SV_GROUPS = [['AI', 'Analog inputs'], ['AO', 'Analog outputs'], ['AV', 'Analog values'], ['BI', 'Binary inputs'], ['BO', 'Binary outputs'], ['BV', 'Binary values'],
+  ['MSI', 'Multi-state inputs'], ['MSO', 'Multi-state outputs'], ['MSV', 'Multi-state values'], ['VAL', 'Value objects'], ['SCH', 'Schedules and calendars'], ['TL', 'Trend and event logs'], ['XO', 'Other objects']];
+function svBuild(dev, replace) {                            // a root view for the device with one collection per kind of object
+  if (replace) dev.objs = dev.objs.filter(o => o.t !== 'SV');
+  else if (dev.objs.some(o => o.t === 'SV')) throw new Error('device ' + dev.inst + ' already has structured views - use replace:true to rebuild them');
+  const grp = o => isAn(o.t) || isBin(o.t) || isMs(o.t) ? o.t : VK[o.t] ? 'VAL' : o.t === 'SCH' || o.t === 'CAL' ? 'SCH' : o.t === 'TL' || o.t === 'TLM' || o.t === 'EL' ? 'TL' : o.t === 'NC' || o.t === 'NP' ? null : 'XO';
+  let n = 1; const root = mkXO('SV', n++), made = [root];
+  root.name = dev.name; root.desc = 'Device ' + dev.inst; root.nodeType = 3;
+  for (const [g, label] of SV_GROUPS) {
+    const members = dev.objs.filter(o => grp(o) === g); if (!members.length) continue;
+    const sv = mkXO('SV', n++); sv.name = dev.name + '.' + label; sv.desc = label; sv.nodeType = 8;
+    sv.subs = members.map(key); sv.annots = members.map(o => o.desc || o.name);
+    root.subs.push(key(sv)); root.annots.push(label); made.push(sv);
+  }
+  dev.objs.push(...made); devIdx(dev); dev.dbRev = (dev.dbRev || 1) + 1; S.dirty = true;
+  return made.map(key);
+}
+
+// ---- Network Port: describes the device's port. 'virtual' = the simulator's virtual network (true); 'ipv4' / 'mstp' / 'ethernet'
+//      present the port as a real controller would, from the settings given (the simulator still answers through its router)
+const NP_TYPES = { ethernet: 0, mstp: 2, ipv4: 5, virtual: 7 };
+const ipOct = s => { const p = String(s || '0.0.0.0').split('.').map(Number); return Buffer.from(p.length === 4 && p.every(x => x >= 0 && x <= 255) ? p : [0, 0, 0, 0]); };
+function npMac(dev, o) {
+  if (o.ntype === 'ipv4') return Buffer.concat([ipOct(o.ip), Buffer.from([o.udp >> 8, o.udp & 255])]);
+  if (o.ntype === 'ethernet') return Buffer.from((o.mac || '000000000000').padEnd(12, '0').slice(0, 12), 'hex');
+  return Buffer.from([dev ? dev.mac : 0]);
+}
+function npProp(dev, o, pid) {
+  const ip = o.ntype === 'ipv4', ms = o.ntype === 'mstp';
+  switch (pid) {
+    case 427: return { b: E.enum(NP_TYPES[o.ntype]) }; case 482: return { b: E.enum(2) };
+    case 425: return { b: E.uint(o.netnum === null || o.netnum === undefined ? S.cfg.network : o.netnum) }; case 426: return { b: E.enum(3) };
+    case 416: return { b: E.bool(false) }; case 399: return { b: E.uint(ms ? 480 : 1476) };
+    case 420: return { b: E.real(o.speed || (ip ? 100000000 : ms ? 76800 : o.ntype === 'ethernet' ? 100000000 : 0)) };
+    case 423: return { b: E.octets(npMac(dev, o)) };
+  }
+  if (ip) switch (pid) {
+    case 408: return { b: E.enum(o.ipMode) }; case 400: return { b: E.octets(ipOct(o.ip)) }; case 412: return { b: E.uint(o.udp) };
+    case 411: return { b: E.octets(ipOct(o.mask)) }; case 401: return { b: E.octets(ipOct(o.gw)) }; case 406: return { a: o.dns.map(d => E.octets(ipOct(d))) };
+    case 413: if (o.ipMode === 2) return { b: E.bool(true) }; break;
+  }
+  if (ms) switch (pid) { case 64: return { b: E.uint(o.maxMaster) }; case 63: return { b: E.uint(o.maxInfo) }; }
+  throw new B.Err('error', 2, 32);
+}
+const npOpt = o => [28, 423].concat(o.ntype === 'ipv4' ? [408, 400, 412, 411, 401, 406].concat(o.ipMode === 2 ? [413] : []) : o.ntype === 'mstp' ? [64, 63] : []);
+
+// ------------------------------------------------------------- Trend Log Multiple (27) and Event Log (25)
+const isLog = t => t === 'TL' || t === 'TLM' || t === 'EL';
+function initLog(o, dev) {                                  // fills in defaults (new objects, EDE imports, older state files)
+  const d = { name: (o.t === 'TLM' ? 'TrendLogMultiple_' : 'EventLog_') + o.i, desc: o.t === 'TLM' ? 'Trend log multiple' : 'Event log', en: true, size: o.t === 'TLM' ? 500 : 200, stopFull: false, start: null, stop: null, buf: [], total: 0 };
+  if (o.t === 'TLM') { d.srcs = tlmDefaultSrcs(dev); d.ltype = 'polled'; d.intv = 6000; }
+  for (const k of Object.keys(d)) if (o[k] === undefined) o[k] = d[k];
+  return initTL(o);
+}
+function tlmDefaultSrcs(dev) { return dev ? dev.objs.filter(x => isAn(x.t) || isBin(x.t) || isMs(x.t)).slice(0, 4).map(key) : []; }
+const mkTLM = (i, dev) => initLog({ t: 'TLM', i }, dev);
+const mkEL = i => initLog({ t: 'EL', i });
+function logVal(src) {                                      // one value of a BACnetLogMultipleRecord, or a failure when the point is missing
+  if (!src) return { k: 'fail' };
+  const v = pvOf(src);
+  return { k: isAn(src.t) || src.t === 'LP' ? 'real' : isBin(src.t) ? 'enum' : VK[src.t] === 'int' ? 'int' : typeof v === 'number' && Number.isInteger(v) && v >= 0 ? 'uint' : typeof v === 'number' ? 'real' : 'fail', v };
+}
+function tlmTick(dev, o, now) {
+  tlNotify(dev, o, now);
+  if (!o.en) return;
+  if (o.stopFull && o.buf.length >= o.size) { o.en = false; return; }
+  if ((o.start && now < o.start) || (o.stop && now >= o.stop)) return;
+  if (o.ltype === 'polled' && (o._next === undefined || now >= o._next)) { o._next = now + Math.max(1000, o.intv * 10); tlPush(o, { ts: now, k: 'multi', v: o.srcs.map(s => logVal(dev._idx[s])) }); }
+  if (o.stopFull && o.buf.length >= o.size) o.en = false;
+}
+function elTick(dev, o, now) { tlNotify(dev, o, now); if (o.en && o.stopFull && o.buf.length >= o.size) o.en = false; }
+function elLog(dev, body, text) {                           // every event notification the device generates goes into its event logs
+  const now = Date.now();
+  for (const o of dev.objs) {
+    if (o.t !== 'EL' || !o.en || (o.start && now < o.start) || (o.stop && now >= o.stop)) continue;
+    if (o.stopFull && o.buf.length >= o.size) { o.en = false; continue; }
+    tlPush(o, { ts: now, k: 'notif', b: body.toString('hex'), txt: text });
+  }
+}
+function encLogVal(x) {
+  switch (x.k) {
+    case 'real': return E.real(x.v, 1); case 'enum': return E.enum(x.v, 2); case 'uint': return E.uint(x.v, 3); case 'int': return E.int(x.v, 4);
+  }
+  return Buffer.concat([E.open(7), E.enum(2), E.enum(31), E.close(7)]);                // failure: object / unknown-object
+}
+function encRecM(x) {                                       // BACnetLogMultipleRecord / BACnetEventLogRecord
+  const d = new Date(x.ts), p = [E.open(0), E.date(d), E.time(d), E.close(0), E.open(1)];
+  if (x.k === 'status') p.push(E.bits(x.v, 0));
+  else if (x.k === 'multi') p.push(E.open(1), ...x.v.map(encLogVal), E.close(1));
+  else if (x.k === 'notif') p.push(E.open(1), Buffer.from(x.b, 'hex'), E.close(1));
+  p.push(E.close(1));
+  return Buffer.concat(p);
+}
+function logProp(dev, o, pid) {
+  if (pid === 132 && o.t === 'TLM') return { a: o.srcs.map(s => { const r = refOf(s) || { type: 0, inst: 4194303 }; return encRef({ type: r.type, inst: r.inst, pid: 85 }); }) };
+  if ((pid === 132 || pid === 197 || pid === 134) && o.t === 'EL') throw new B.Err('error', 2, 32);
+  if (pid === 103) return { b: E.enum(0) };
+  const r = tlProp(dev, o, pid);
+  if (pid === 75) return { b: E.objId(OT[o.t], o.i) }; if (pid === 79) return { b: E.enum(OT[o.t]) };
+  return r;
+}
+function logWrite(dev, o, pid, idx, vals, sp) {
+  const bad = c => new B.Err('error', 2, c);
+  if (o.t === 'TLM' && pid === 132) {
+    const conv = r => { const t = OTN[r.type]; if (!t || r.pid !== 85 || r.dev !== undefined && r.dev !== dev.inst) throw bad(37); return t + ':' + r.inst; };
+    if (idx === undefined) o.srcs = sp.map(conv); else { if (idx < 1 || idx > o.srcs.length || sp.length !== 1) throw bad(idx === 0 ? 40 : 42); o.srcs[idx - 1] = conv(sp[0]); }
+    tlClear(o); return;                                     // the record layout changed: old records no longer match
+  }
+  if (o.t === 'TLM' && pid === 197) { const v = vals[0]; if (!v || v.t !== 'enumerated') throw bad(9); if (v.v !== 0) throw bad(37); return; }   // polled only
+  if (o.t === 'EL' && (pid === 134 || pid === 197)) throw bad(32);
+  const t = o.t; o.t = 'TL'; try { tlSchWrite(dev, o, pid, idx, vals, sp); } finally { o.t = t; }
+}
+
+function xoApply2(dev, o, b, num) {                       // value objects, Structured View, Network Port
+  const int = (v, n, lo, hi) => { const x = num(v, n); if (!Number.isInteger(x) || x < lo || x > hi) throw new Error(n + ' must be a whole number ' + lo + '-' + hi); return x; };
+  for (const k of Object.keys(b)) {
+    const v = b[k];
+    if (k === 'name') { o.name = String(v); continue; } if (k === 'desc') { o.desc = String(v); continue; }
+    if (k === 'oos' || k === 'fault') { o[k] = !!v; continue; }
+    if (VK[o.t]) {
+      switch (k) {
+        case 'value': o.pa[7] = vParse(o, v); continue;                                     // priority 8, like the override of other objects
+        case 'release': if (v) o.pa[7] = null; continue;
+        case 'relinquishDefault': o.rd = vParse(o, v); continue;
+        case 'command': {
+          const list = Array.isArray(v) ? v : [v];
+          for (const c of list) { if (!c || typeof c !== 'object') throw new Error('command needs {priority: 1-16, value: ... | null}'); const p = int(c.priority, 'priority', 1, 16); o.pa[p - 1] = c.value === null || c.value === undefined ? null : vParse(o, c.value); }
+          continue;
+        }
+        case 'units': if (numV(o.t)) { o.units = int(v, 'units', 0, 65535); continue; } break;
+        case 'covInc': if (numV(o.t)) { const x = num(v, 'covInc'); if (x < 0) throw new Error('covInc must be >= 0'); o.covInc = o.t === 'LAV' ? x : Math.round(x); continue; } break;
+        case 'bitText': if (o.t === 'BSV') { if (!Array.isArray(v)) throw new Error('bitText is an array of texts, one per bit'); o.bitText = v.map(String); continue; } break;
+      }
+    } else if (o.t === 'SV') {
+      switch (k) {
+        case 'nodeType': { const n = typeof v === 'number' ? v : NODE_TYPES.indexOf(String(v).toLowerCase()); if (!(n >= 0 && n < NODE_TYPES.length)) throw new Error('nodeType is one of ' + NODE_TYPES.join(', ')); o.nodeType = n; continue; }
+        case 'nodeSubtype': o.nodeSubtype = String(v); continue;
+        case 'subordinates': {
+          if (!Array.isArray(v)) throw new Error('subordinates is an array of "AI:1" / "1002/AI:1" or {object, annotation}');
+          const subs = [], ann = [];
+          for (const x of v) { const ob = typeof x === 'string' ? x : x && x.object; if (!subRef(ob)) throw new Error('bad subordinate "' + ob + '": use "AI:1" (this device) or "1002/AI:1" (device 1002)'); subs.push(String(ob).trim()); ann.push(typeof x === 'object' && x.annotation ? String(x.annotation) : ''); }
+          o.subs = subs; o.annots = ann; continue;
+        }
+      }
+    } else {
+      const ipOk = x => { if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(String(x)) || String(x).split('.').some(n => Number(n) > 255)) throw new Error('"' + x + '" is not an IPv4 address'); return String(x); };
+      switch (k) {
+        case 'networkType': if (NP_TYPES[v] === undefined) throw new Error('networkType is one of ' + Object.keys(NP_TYPES).join(', ')); o.ntype = v; continue;
+        case 'networkNumber': o.netnum = v === null || v === '' ? null : int(v, 'networkNumber', 0, 65534); continue;
+        case 'linkSpeed': o.speed = num(v, 'linkSpeed'); continue;
+        case 'ipAddress': o.ip = ipOk(v); continue; case 'subnetMask': o.mask = ipOk(v); continue; case 'gateway': o.gw = ipOk(v); continue;
+        case 'dnsServers': if (!Array.isArray(v)) throw new Error('dnsServers is an array of addresses'); o.dns = v.map(ipOk); continue;
+        case 'udpPort': o.udp = int(v, 'udpPort', 1, 65535); continue;
+        case 'ipMode': { const n = typeof v === 'number' ? v : ['normal', 'foreign', 'bbmd'].indexOf(String(v)); if (!(n >= 0 && n <= 2)) throw new Error('ipMode is normal, foreign or bbmd'); o.ipMode = n; continue; }
+        case 'macAddress': { const h = String(v).replace(/[\s:.-]/g, '').toLowerCase(); if (!/^[0-9a-f]{12}$/.test(h)) throw new Error('macAddress is 6 hex bytes, e.g. 00:1a:2b:3c:4d:5e'); o.mac = h; continue; }
+        case 'maxMaster': o.maxMaster = int(v, 'maxMaster', 1, 127); continue; case 'maxInfoFrames': o.maxInfo = int(v, 'maxInfoFrames', 1, 255); continue;
+      }
+    }
+    throw new Error('"' + k + '" cannot be set on ' + XN[o.t] + ' (settable: ' + xoJson(o).settable.join(', ') + ')');
+  }
+}
+const dev0 = o => S.devices.find(d => d.objs.includes(o));
 // ------------------------------------------------------------- device builder
 const COUNTS = { analogInputs: 'AI', analogOutputs: 'AO', analogValues: 'AV', binaryInputs: 'BI', binaryOutputs: 'BO', binaryValues: 'BV', multiStateInputs: 'MSI', multiStateOutputs: 'MSO', multiStateValues: 'MSV', trendLogs: 'TL', schedules: 'SCH' };
-const TYPEKEY = { calendar: 'CAL', eventEnrollment: 'EE', loop: 'LP', lifeSafetyPoint: 'LSP', lifeSafetyZone: 'LSZ', accumulator: 'ACC', accessDoor: 'AD', accessPoint: 'AP', notificationClass: 'NC', trendLog: 'TL', schedule: 'SCH', analogInput: 'AI', analogOutput: 'AO', analogValue: 'AV', binaryInput: 'BI', binaryOutput: 'BO', binaryValue: 'BV', multiStateInput: 'MSI', multiStateOutput: 'MSO', multiStateValue: 'MSV' };
+const TYPEKEY = { calendar: 'CAL', eventEnrollment: 'EE', loop: 'LP', lifeSafetyPoint: 'LSP', lifeSafetyZone: 'LSZ', accumulator: 'ACC', accessDoor: 'AD', accessPoint: 'AP', notificationClass: 'NC', trendLog: 'TL', schedule: 'SCH', analogInput: 'AI', analogOutput: 'AO', analogValue: 'AV', binaryInput: 'BI', binaryOutput: 'BO', binaryValue: 'BV', multiStateInput: 'MSI', multiStateOutput: 'MSO', multiStateValue: 'MSV',
+  bitStringValue: 'BSV', characterStringValue: 'CSV', datePatternValue: 'DPV', dateValue: 'DV', dateTimePatternValue: 'DTPV', dateTimeValue: 'DTV', integerValue: 'IV', largeAnalogValue: 'LAV',
+  octetStringValue: 'OSV', positiveIntegerValue: 'PIV', timePatternValue: 'TPV', timeValue: 'TV', structuredView: 'SV', networkPort: 'NP', trendLogMultiple: 'TLM', eventLog: 'EL' };
 function mkObj(t, i, simulate) {
   if (XO[t]) return mkXO(t, i);
   if (t === 'NC') return mkNC(i);
   if (t === 'TL') return mkTL(i, null);
+  if (t === 'TLM') return mkTLM(i, null);
+  if (t === 'EL') return mkEL(i);
   if (t === 'SCH') return mkSCH(i);
   const o = { t, i, name: t + '_' + i, desc: 'Simulated ' + t + ' ' + i, oos: false, fault: false, alarm: false };
   if (isAn(t)) { o.units = 62; o.covInc = 0.5; o.value = 21; }
@@ -1392,6 +1763,7 @@ function buildDevice(cfg) {
   }
   ensureAlarmObjs(dev);   // two notification classes per device; alarm defaults for AI/BI (also upgrades older state files)
   devIdx(dev);
+  if (!cfg.objs && cfg.structuredView) svBuild(dev, true);
   S.devices.push(dev); S.dirty = true; return dev;
 }
 function defaultConfig() {
@@ -1440,7 +1812,7 @@ function simStep(dev, o, t, dt) {
 }
 function tick() {
   const nowMs = Date.now(), t = nowMs / 1000, dt = Math.min(5, Math.max(0.1, (nowMs - S.lastTick) / 1000)); S.lastTick = nowMs; S.tickN++;
-  for (const d of S.devices) for (const o of d.objs) { if (XO[o.t]) xoTick(d, o, nowMs, dt); simStep(d, o, t, dt); evalAlarm(d, o, nowMs); if (o.t === 'TL') tlTick(d, o, nowMs); else if (o.t === 'SCH') schTick(d, o, nowMs); }
+  for (const d of S.devices) for (const o of d.objs) { if (XO[o.t]) xoTick(d, o, nowMs, dt); simStep(d, o, t, dt); evalAlarm(d, o, nowMs); if (o.t === 'TL') tlTick(d, o, nowMs); else if (o.t === 'SCH') schTick(d, o, nowMs); else if (o.t === 'TLM') tlmTick(d, o, nowMs); else if (o.t === 'EL') elTick(d, o, nowMs); }
   if (S.alarmQ.length) flushQueue();
   S.subs = S.subs.filter(s => !s.expires || s.expires > nowMs);
   S.fdt = S.fdt.filter(e => { if (e.expires > nowMs) return true; log('SYS', 'FDT', '', e.ip + ':' + e.port, 'foreign device registration expired'); return false; });
@@ -1496,10 +1868,10 @@ function mergeDevice(old, neu, opt, rep) {
     if (hit) { rep.updated++; changed = true; } else rep.unchanged++;
   }
   if (opt.removeMissing) {
-    const keep = old.objs.filter(o => seen.has(key(o)) || o.t === 'NC' || o.t === 'SCH' || o.t === 'TL');
+    const keep = old.objs.filter(o => seen.has(key(o)) || o.t === 'NC' || o.t === 'SCH' || o.t === 'TL' || o.t === 'NP');
     rep.removed += old.objs.length - keep.length; if (keep.length !== old.objs.length) { old.objs = keep; changed = true; }
   }
-  for (const o of old.objs) { initAlarm(o); if (XO[o.t]) xoInit(o); }
+  for (const o of old.objs) { initAlarm(o); if (XO[o.t]) xoInit(o); if (o.t === 'TLM' || o.t === 'EL') initLog(o, old); }
   devIdx(old);
   if (changed && !opt.dry) { old.dbRev = (old.dbRev || 1) + 1; S.subs = S.subs.filter(s => s.dev !== old.inst || old._idx[s.obj]); }
   return changed;
@@ -1540,7 +1912,7 @@ function edeImport(b) {
 }
 
 // ------------------------------------------------------------- admin API
-const summary = o => ({ ev: o.ev ? o.ev.state : undefined, ae: o.ev ? o.evEn.some(Boolean) : undefined, k: key(o), name: o.name, units: o.units, value: o.t === 'TL' ? o.buf.length : pvOf(o), oos: !!o.oos, fault: !!o.fault, alarm: !!o.alarm, commandable: !!o.pa, sim: o.t === 'TL' ? (o.en ? o.ltype : 'disabled') : o.t === 'SCH' ? 'schedule' : o.sim ? o.sim.mode : XO[o.t] ? 'object' : 'none', covInc: o.covInc });
+const summary = o => ({ ev: o.ev ? o.ev.state : undefined, ae: o.ev ? o.evEn.some(Boolean) : undefined, k: key(o), name: o.name, units: o.units, value: isLog(o.t) ? o.buf.length : VK[o.t] ? vText(o, pvOf(o)) : o.t === 'SV' ? o.subs.length : o.t === 'NP' ? o.ntype : pvOf(o), oos: !!o.oos, fault: !!o.fault, alarm: !!o.alarm, commandable: !!o.pa, sim: isLog(o.t) ? (o.en ? (o.t === 'EL' ? 'events' : o.ltype) : 'disabled') : o.t === 'SCH' ? 'schedule' : o.sim ? o.sim.mode : XO[o.t] ? 'object' : 'none', covInc: o.covInc });
 // --- trend log / schedule admin helpers
 const tvJson = v => v.t === 'null' ? { type: 'null', value: null } : { type: v.t, value: v.v };
 const tmStr = tm => [tm[0], tm[1], tm[2]].map(two).join(':');
@@ -1618,14 +1990,23 @@ function applySch(o, b) {
 }
 function tlJson(o, count) {
   const first = o.total - o.buf.length + 1, n = Math.max(0, Math.min(Number(count) || 50, o.buf.length));
-  return { object: key(o), name: o.name, enabled: !!o.en, source: o.src, loggingType: o.ltype, interval: o.intv / 100, bufferSize: o.size, stopWhenFull: !!o.stopFull,
+  return { object: key(o), type: o.t === 'TL' ? 'TrendLog' : o.t === 'TLM' ? 'TrendLogMultiple' : 'EventLog', name: o.name, enabled: !!o.en, source: o.t === 'TLM' ? o.srcs.join(', ') : o.t === 'EL' ? undefined : o.src, sources: o.t === 'TLM' ? o.srcs : undefined,
+    loggingType: o.t === 'EL' ? undefined : o.ltype, interval: o.t === 'EL' ? undefined : o.intv / 100, bufferSize: o.size, stopWhenFull: !!o.stopFull,
     start: o.start ? new Date(o.start).toISOString() : null, stop: o.stop ? new Date(o.stop).toISOString() : null, recordCount: o.buf.length, totalRecordCount: o.total,
     notification: { threshold: o.thr, recordsSinceNotification: o.rsn, lastNotifiedRecord: o.lastN, class: o.ncls, enabled: o.evEn.some(Boolean), eventEnable: o.evEn, notifyType: o.notify ? 'event' : 'alarm' },
-    records: o.buf.slice(o.buf.length - n).reverse().map((x, i) => ({ seq: first + o.buf.length - 1 - i, time: new Date(x.ts).toISOString(), kind: x.k, value: x.k === 'status' ? ['log-disabled', 'buffer-purged', 'log-interrupted'].filter((_, j) => x.v[j]) : x.v, statusFlags: x.sf ? x.sf.map(Number).join('') : undefined })) };
+    records: o.buf.slice(o.buf.length - n).reverse().map((x, i) => ({ seq: first + o.buf.length - 1 - i, time: new Date(x.ts).toISOString(), kind: x.k, value: x.k === 'status' ? ['log-disabled', 'buffer-purged', 'log-interrupted'].filter((_, j) => x.v[j]) : x.k === 'multi' ? x.v.map(y => y.k === 'fail' ? 'failure' : y.v) : x.k === 'notif' ? x.txt : x.v, statusFlags: x.sf ? x.sf.map(Number).join('') : undefined })) };
 }
 function applyTL(dev, o, b) {
   const ts = x => { if (x === null || x === '') return null; const t = Date.parse(x); if (isNaN(t)) throw new Error('bad date/time ' + x); return t; };
   if (b.name) o.name = String(b.name);
+  if (o.t === 'EL' && (b.source !== undefined || b.loggingType !== undefined || b.interval !== undefined)) { delete b.source; delete b.loggingType; delete b.interval; }
+  if (o.t === 'TLM' && (b.sources !== undefined || b.source !== undefined)) {
+    const list = Array.isArray(b.sources) ? b.sources : String(b.sources !== undefined ? b.sources : b.source).split(/[\s,;]+/).filter(Boolean);
+    for (const k of list) { const x = dev._idx[k]; if (!x) throw new Error('unknown source object ' + k); if (!(isAn(x.t) || isBin(x.t) || isMs(x.t) || numV(x.t) || x.t === 'LP' || x.t === 'ACC')) throw new Error(k + ' cannot be logged (use analog, binary, multi-state, integer or loop objects)'); }
+    if (JSON.stringify(list) !== JSON.stringify(o.srcs)) { o.srcs = list; tlClear(o); }
+    delete b.source; delete b.sources;
+  }
+  if (o.t === 'TLM' && b.loggingType !== undefined && b.loggingType !== 'polled') throw new Error('a trend log multiple is polled only');
   if (b.source !== undefined) {
     if (b.source !== '') { const s = dev._idx[b.source]; if (!s) throw new Error('unknown source object ' + b.source); if (['NC', 'TL', 'SCH'].includes(s.t)) throw new Error('source must be an AI/AO/AV/BI/BO/BV/MSI/MSO/MSV object'); }
     o.src = b.source; o._lp = undefined;
@@ -1644,6 +2025,7 @@ function applyTL(dev, o, b) {
   if (b.enable !== undefined) tlSetEnable(o, b.enable);
   if (b.clear) tlClear(o);
 }
+const logOf = (d, k, i) => { if (!k) return objOf(d, 'TL', i); const o = d._idx[k]; if (!o || !isLog(o.t)) throw new Error('no trend log, trend log multiple or event log ' + k + ' in device ' + d.inst); return o; };
 const objOf = (d, t, i) => { const o = d._idx[t + ':' + (i === undefined ? 1 : Number(i))]; if (!o) throw new Error('no ' + t + ' object ' + (i === undefined ? 1 : i) + ' in device ' + d.inst); return o; };
 function api(msg) {
   const cmd = msg.req.params.cmd, m = msg.req.method, b = msg.payload && typeof msg.payload === 'object' ? msg.payload : {};
@@ -1657,7 +2039,7 @@ function api(msg) {
       else if (cmd === 'alarm') { const o = dev(q.device)._idx[q.object]; if (!o || !o.ev) throw new Error('no intrinsic reporting object ' + q.object); res = alarmJson(o); }
       else if (cmd === 'nc') res = dev(q.device).objs.filter(o => o.t === 'NC').map(o => ({ instance: o.i, class: o.nc, name: o.name, description: o.desc, priority: o.prio, ackRequired: o.ack, recipients: o.rcpt.map(destJson) }));
       else if (cmd === 'bindings') res = Object.keys(S.bind).map(k => ({ device: Number(k), address: S.bind[k].ip + ':' + S.bind[k].port, network: S.bind[k].snet }));
-      else if (cmd === 'trend') res = tlJson(objOf(dev(q.device), 'TL', q.instance), q.count);
+      else if (cmd === 'trend') res = tlJson(logOf(dev(q.device), q.object, q.instance), q.count);
       else if (cmd === 'schedule') res = schJson(objOf(dev(q.device), 'SCH', q.instance));
       else if (cmd === 'xo') { const o = dev(q.device)._idx[q.object]; if (!o || !XO[o.t]) throw new Error('no such object of the additional types: ' + q.object); res = xoJson(o); }
       else if (cmd === 'objects') res = dev(q.device).objs.map(summary);
@@ -1681,10 +2063,10 @@ function api(msg) {
         if (b.instance === undefined || b.instance === null || b.instance === '') { b.instance = 1; while (d._idx[t + ':' + b.instance]) b.instance++; }   // next free instance
         b.instance = Number(b.instance); if (!Number.isInteger(b.instance) || b.instance < 0 || b.instance > 4194302) throw new Error('instance must be 0..4194302');
         if (d._idx[t + ':' + b.instance]) throw new Error('object exists');
-        const o = t === 'TL' ? mkTL(b.instance, d) : mkObj(t, b.instance, false); Object.assign(o, b.props || {}); if (b.name) o.name = b.name; if (b.sim) o.sim = b.sim; if (b.value !== undefined) o.value = b.value;
+        const o = t === 'TL' ? mkTL(b.instance, d) : t === 'TLM' ? mkTLM(b.instance, d) : mkObj(t, b.instance, false); Object.assign(o, b.props || {}); if (b.name) o.name = b.name; if (b.sim) o.sim = b.sim; if (b.value !== undefined) o.value = b.value;
         d.objs.push(o); devIdx(d); d.dbRev = (d.dbRev || 1) + 1; S.dirty = true; res = { ok: true, object: key(o) };
       }
-      else if (cmd === 'object-delete') { const d = dev(b.deviceInstance); if (!d._idx[b.object]) throw new Error('no object ' + b.object + ' in device ' + d.inst); if (/^TL:/.test(b.object)) d.noAutoTL = true; if (/^SCH:/.test(b.object)) d.noAutoSCH = true; if (b.object === 'DEV:' + d.inst || /^DEVICE:/i.test(b.object)) throw new Error('the Device object cannot be deleted'); d.objs = d.objs.filter(o => key(o) !== b.object); S.subs = S.subs.filter(s => !(s.dev === d.inst && s.obj === b.object)); devIdx(d); d.dbRev = (d.dbRev || 1) + 1; S.dirty = true; res = { ok: true }; }
+      else if (cmd === 'object-delete') { const d = dev(b.deviceInstance); if (!d._idx[b.object]) throw new Error('no object ' + b.object + ' in device ' + d.inst); if (/^TL:/.test(b.object)) d.noAutoTL = true; if (/^SCH:/.test(b.object)) d.noAutoSCH = true; if (/^NP:/.test(b.object)) d.noAutoNP = true; if (b.object === 'DEV:' + d.inst || /^DEVICE:/i.test(b.object)) throw new Error('the Device object cannot be deleted'); d.objs = d.objs.filter(o => key(o) !== b.object); S.subs = S.subs.filter(s => !(s.dev === d.inst && s.obj === b.object)); devIdx(d); d.dbRev = (d.dbRev || 1) + 1; S.dirty = true; res = { ok: true }; }
       else if (cmd === 'alarm-config') {
         const d = dev(b.deviceInstance), o = d._idx[b.object]; if (!o) throw new Error('unknown object ' + b.object);
         applyAlarm(o, b); S.dirty = true; evalAlarm(d, o, Date.now()); res = { ok: true, alarm: alarmJson(o) };
@@ -1693,7 +2075,8 @@ function api(msg) {
         const d = dev(b.deviceInstance), o = d._idx['NC:' + b.instance]; if (!o) throw new Error('unknown notification class ' + b.instance);
         applyNC(o, b); if (b.name) o.name = String(b.name); S.dirty = true; res = { ok: true, class: o.nc, recipients: o.rcpt.map(destJson), priority: o.prio, ackRequired: o.ack };
       }
-      else if (cmd === 'trend-config') { const d = dev(b.deviceInstance), o = objOf(d, 'TL', b.instance); applyTL(d, o, b); S.dirty = true; res = { ok: true, trend: tlJson(o, 0) }; }
+      else if (cmd === 'trend-config') { const d = dev(b.deviceInstance), o = logOf(d, b.object, b.instance); applyTL(d, o, b); S.dirty = true; res = { ok: true, trend: tlJson(o, 0) }; }
+      else if (cmd === 'sv-build') { const d = dev(b.deviceInstance); res = { ok: true, created: svBuild(d, !!b.replace) }; }
       else if (cmd === 'schedule-config') { const d = dev(b.deviceInstance), o = objOf(d, 'SCH', b.instance); applySch(o, b); S.dirty = true; schTick(d, o, Date.now()); res = { ok: true, schedule: schJson(o) }; }
       else if (cmd === 'xo-config') { const d = dev(b.deviceInstance), o = d._idx[b.object]; if (!o || !XO[o.t]) throw new Error('no such object of the additional types: ' + b.object); xoApply(d, o, b.set || {}); S.dirty = true; afterChange(d, o); res = Object.assign({ ok: true }, xoJson(o)); }
       else if (cmd === 'restart') { restartSim('restart requested'); res = { ok: true, devices: S.devices.length }; }

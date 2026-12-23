@@ -69,7 +69,7 @@ t('extra notification classes, schedules and trend logs are kept; unsupported ty
   const R = (n, ty, i, name) => [n, 7, name, ty, i, '', '', '', '', '', '', '', '', '', '', ''].join(',');
   const rows = [R('d', 8, 7, 'Multi')]; for (let i = 1; i <= 3; i++) rows.push(R('a' + i, 0, i, 'Temp' + i));
   for (let i = 1; i <= 5; i++) rows.push(R('n' + i, 15, i, 'Class' + i)); for (let i = 1; i <= 3; i++) rows.push(R('s' + i, 17, i, 'Sched' + i)); for (let i = 1; i <= 4; i++) rows.push(R('t' + i, 20, i, 'Log' + i));
-  rows.push(R('c', 10, 2, 'File2'), R('l', 11, 1, 'Group'), R('f', 10, 1, 'File'), R('p', 16, 1, 'Program'), R('g', 25, 1, 'Credential'));
+  rows.push(R('c', 10, 2, 'File2'), R('l', 11, 1, 'Group'), R('f', 10, 1, 'File'), R('p', 16, 1, 'Program'), R('g', 32, 1, 'Credential'));
   const f = write('multi.csv', HDR + rows.join('\r\n') + '\r\n'), o2 = path.join(tmp, 'multi.json'), r = run([f, '-o', o2]); assert.strictEqual(r.status, 0, r.stderr);
   assert.ok(/5 object\(s\) of type/.test(r.stderr) || /not supported/.test(r.stderr), r.stderr);
   const d = load(o2).devices[0], ids = t => d.objs.filter(x => x.t === t).map(x => x.i);
@@ -149,7 +149,7 @@ t('Siemens Desigo style EDE: -State-Texts / -Unit-Texts / -Object-Types files, u
     for (let i = 0; i < 100 && !/ready/.test(log); i++) await new Promise(r => setTimeout(r, 100));
     assert.ok(/ready/.test(log), log);
     const st = await get(18971, '/bacnet-sim/api/state'); assert.deepStrictEqual(st.devices.map(d => d.inst), [1001, 1002, 1003]);
-    const ob = await get(18971, '/bacnet-sim/api/objects?device=1001'); const bi1 = ob.find(o => o.k === 'BI:1'); assert.strictEqual(bi1.name, 'SupplyFan_Status'); assert.strictEqual(ob.length, 345);
+    const ob = await get(18971, '/bacnet-sim/api/objects?device=1001'); const bi1 = ob.find(o => o.k === 'BI:1'); assert.strictEqual(bi1.name, 'SupplyFan_Status'); assert.strictEqual(ob.length, 346);
     assert.ok(ob.find(o => o.k === 'AI:3').name === 'Room_RH' && ob.some(o => o.k === 'TL:1'));
     const ob2 = await get(18971, '/bacnet-sim/api/objects?device=1002'); assert.ok(ob2.some(o => o.k === 'MSV:3'));
     const tl = await get(18971, '/bacnet-sim/api/trend?device=1001&instance=1'); assert.ok(tl && !tl.error);

@@ -161,11 +161,15 @@ function inlineTexts(s) {                                  // "Off;On", "Stopped
 
 // ---------------------------------------------------------------------------------------------- simulator defaults
 // These mirror the object defaults of the simulator engine (mkObj, initAlarm, mkNC, mkTL, mkSCH).
-const TYPES = { 0: 'AI', 1: 'AO', 2: 'AV', 3: 'BI', 4: 'BO', 5: 'BV', 6: 'CAL', 8: 'DEV', 9: 'EE', 12: 'LP', 13: 'MSI', 14: 'MSO', 15: 'NC', 17: 'SCH', 19: 'MSV', 20: 'TL', 21: 'LSP', 22: 'LSZ', 23: 'ACC', 30: 'AD', 33: 'AP' };
-const XT = { CAL: 1, EE: 1, LP: 1, LSP: 1, LSZ: 1, ACC: 1, AD: 1, AP: 1 };   // the engine fills in the details of these (xoInit)
+const TYPES = { 0: 'AI', 1: 'AO', 2: 'AV', 3: 'BI', 4: 'BO', 5: 'BV', 6: 'CAL', 8: 'DEV', 9: 'EE', 12: 'LP', 13: 'MSI', 14: 'MSO', 15: 'NC', 17: 'SCH', 19: 'MSV', 20: 'TL', 21: 'LSP', 22: 'LSZ', 23: 'ACC', 30: 'AD', 33: 'AP',
+  25: 'EL', 27: 'TLM', 29: 'SV', 39: 'BSV', 40: 'CSV', 41: 'DPV', 42: 'DV', 43: 'DTPV', 44: 'DTV', 45: 'IV', 46: 'LAV', 47: 'OSV', 48: 'PIV', 49: 'TPV', 50: 'TV', 56: 'NP' };
+const XT = { CAL: 1, EE: 1, LP: 1, LSP: 1, LSZ: 1, ACC: 1, AD: 1, AP: 1, BSV: 1, CSV: 1, DPV: 1, DV: 1, DTPV: 1, DTV: 1, IV: 1, LAV: 1, OSV: 1, PIV: 1, TPV: 1, TV: 1, SV: 1, NP: 1, TLM: 1, EL: 1 };
+const VT = { BSV: 1, CSV: 1, DPV: 1, DV: 1, DTPV: 1, DTV: 1, IV: 1, LAV: 1, OSV: 1, PIV: 1, TPV: 1, TV: 1 };   // the engine fills in the details of these (xoInit)
 const TYPE_NAMES = { 'analog-input': 0, 'analog-output': 1, 'analog-value': 2, 'binary-input': 3, 'binary-output': 4, 'binary-value': 5, device: 8, 'multi-state-input': 13, 'multi-state-output': 14,
-  'notification-class': 15, schedule: 17, 'multi-state-value': 19, 'trend-log': 20, calendar: 6, 'event-enrollment': 9, loop: 12, 'life-safety-point': 21, 'life-safety-zone': 22, accumulator: 23, 'access-door': 30, 'access-point': 33 };
-const ORDER = ['AI', 'AO', 'AV', 'BI', 'BO', 'BV', 'MSI', 'MSO', 'MSV', 'NC', 'SCH', 'TL', 'CAL', 'EE', 'LP', 'LSP', 'LSZ', 'ACC', 'AD', 'AP'];
+  'notification-class': 15, schedule: 17, 'multi-state-value': 19, 'trend-log': 20, calendar: 6, 'event-enrollment': 9, loop: 12, 'life-safety-point': 21, 'life-safety-zone': 22, accumulator: 23, 'access-door': 30, 'access-point': 33,
+  'event-log': 25, 'trend-log-multiple': 27, 'structured-view': 29, 'bitstring-value': 39, 'characterstring-value': 40, 'datepattern-value': 41, 'date-value': 42, 'datetimepattern-value': 43, 'datetime-value': 44,
+  'integer-value': 45, 'large-analog-value': 46, 'octetstring-value': 47, 'positive-integer-value': 48, 'timepattern-value': 49, 'time-value': 50, 'network-port': 56 };
+const ORDER = ['AI', 'AO', 'AV', 'BI', 'BO', 'BV', 'MSI', 'MSO', 'MSV', 'NC', 'SCH', 'TL', 'CAL', 'EE', 'LP', 'LSP', 'LSZ', 'ACC', 'AD', 'AP', 'BSV', 'CSV', 'DPV', 'DV', 'DTPV', 'DTV', 'IV', 'LAV', 'OSV', 'PIV', 'TPV', 'TV', 'TLM', 'EL', 'SV', 'NP'];
 const isAn = t => t === 'AI' || t === 'AO' || t === 'AV', isBin = t => t === 'BI' || t === 'BO' || t === 'BV', isMs = t => t === 'MSI' || t === 'MSO' || t === 'MSV';
 const NAMES = { AI: 'analog input', AO: 'analog output', AV: 'analog value', BI: 'binary input', BO: 'binary output', BV: 'binary value', MSI: 'multi-state input', MSO: 'multi-state output', MSV: 'multi-state value' };
 
@@ -228,6 +232,10 @@ function convert(rows, stateTexts, unitTexts, opt, warn) {
     if (t === 'SCH') { const o = mkSCH(inst); if (r.name) o.name = r.name; if (r.desc) o.desc = r.desc; o._x = { desc: !!r.desc }; d.objs.set(k, o); continue; }
     if (XT[t]) {                                                 // calendar, event enrollment, loop, life safety, accumulator, door, access point
       const o = { t, i: inst, name: r.name || t + '_' + inst, desc: r.desc || '' }; o._x = { desc: !!r.desc };
+      if (VT[t]) {                                               // value objects: the engine reads the default as text (pvText)
+        if (r.pvdef !== '') { o.pvText = r.pvdef; o._x.value = true; }
+        if ((t === 'IV' || t === 'PIV' || t === 'LAV') && r.unit !== '') { const u = num(r.unit); if (u !== null && Number.isInteger(u) && u >= 0) o.units = u; else { const c = unitFromText(r.unit, unitTexts); if (c !== null) o.units = c; else badUnits.add(r.unit); } }
+      }
       if (t === 'LP' || t === 'ACC') {
         if (r.unit !== '') { const u = num(r.unit); if (u !== null && Number.isInteger(u) && u >= 0) o.units = u; else { const c = unitFromText(r.unit, unitTexts); if (c !== null) o.units = c; else badUnits.add(r.unit); } if (o.units !== undefined) o._x.units = true; }
         const pv = num(r.pvdef, r.decimalComma); if (pv !== null) { o.value = t === 'ACC' ? Math.max(0, Math.round(pv)) : pv; o._x.value = true; }

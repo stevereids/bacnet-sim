@@ -9,7 +9,8 @@ const B = (() => {
     constructor(kind, a, b) { super(kind + ':' + a + (b !== undefined ? ':' + b : '')); this.kind = kind; this.a = a; this.b = b; }
   }
 
-  const OT = { AI: 0, AO: 1, AV: 2, BI: 3, BO: 4, BV: 5, CAL: 6, DEV: 8, EE: 9, LP: 12, MSI: 13, MSO: 14, NC: 15, SCH: 17, MSV: 19, TL: 20, LSP: 21, LSZ: 22, ACC: 23, AD: 30, AP: 33 };
+  const OT = { AI: 0, AO: 1, AV: 2, BI: 3, BO: 4, BV: 5, CAL: 6, DEV: 8, EE: 9, LP: 12, MSI: 13, MSO: 14, NC: 15, SCH: 17, MSV: 19, TL: 20, LSP: 21, LSZ: 22, ACC: 23, AD: 30, AP: 33,
+    EL: 25, TLM: 27, SV: 29, BSV: 39, CSV: 40, DPV: 41, DV: 42, DTPV: 43, DTV: 44, IV: 45, LAV: 46, OSV: 47, PIV: 48, TPV: 49, TV: 50, NP: 56 };
   const OTN = {}; for (const k in OT) OTN[OT[k]] = k;
 
   const PID = {
@@ -31,7 +32,11 @@ const B = (() => {
     'derivative-constant': 26, 'derivative-constant-units': 27, 'bias': 14, 'maximum-output': 61, 'minimum-output': 68, 'update-interval': 118, 'tracking-value': 164, 'mode': 160, 'accepted-modes': 175, 'silenced': 163,
     'operation-expected': 161, 'zone-members': 165, 'maintenance-required': 158, 'scale': 187, 'prescale': 185, 'max-pres-value': 65, 'value-before-change': 190, 'value-set': 191, 'pulse-rate': 186, 'limit-monitoring-interval': 182,
     'door-extended-pulse-time': 227, 'door-members': 228, 'door-open-too-long-time': 229, 'door-pulse-time': 230, 'door-status': 231, 'door-unlock-delay-time': 232, 'lock-status': 233, 'secured-status': 235,
-    'access-doors': 246, 'access-event': 247, 'access-event-credential': 249, 'access-event-time': 250, 'access-event-tag': 322, 'active-authentication-policy': 255, 'authentication-status': 260, 'authorization-mode': 261, 'number-of-authentication-policies': 289, 'logging-type': 197
+    'access-doors': 246, 'access-event': 247, 'access-event-credential': 249, 'access-event-time': 250, 'access-event-tag': 322, 'active-authentication-policy': 255, 'authentication-status': 260, 'authorization-mode': 261, 'number-of-authentication-policies': 289, 'logging-type': 197,
+    'property-list': 371, 'current-command-priority': 431, 'bit-text': 343, 'node-type': 208, 'node-subtype': 207, 'subordinate-list': 211, 'subordinate-annotations': 210,
+    'network-type': 427, 'protocol-level': 482, 'network-number': 425, 'network-number-quality': 426, 'changes-pending': 416, 'mac-address': 423, 'link-speed': 420, 'apdu-length': 399,
+    'bacnet-ip-mode': 408, 'ip-address': 400, 'bacnet-ip-udp-port': 412, 'ip-subnet-mask': 411, 'ip-default-gateway': 401, 'ip-dns-server': 406, 'bbmd-accept-fd-registrations': 413, 'max-master': 64, 'max-info-frames': 63,
+    'notification-threshold': 137, 'records-since-notification': 140, 'last-notify-record': 173
   };
   const PN = {}; for (const k in PID) PN[PID[k]] = k;
 
@@ -115,6 +120,7 @@ const B = (() => {
     uint: (v, c) => wrap(2, uintBuf(v), c),
     int: (v, c) => { let n = 1; while (n < 4 && (v < -(2 ** (8 * n - 1)) || v >= 2 ** (8 * n - 1))) n++; const b = Buffer.alloc(n); b.writeIntBE(v, 0, n); return wrap(3, b, c); },
     real: (v, c) => { const b = Buffer.alloc(4); b.writeFloatBE(v); return wrap(4, b, c); },
+    double: (v, c) => { const b = Buffer.alloc(8); b.writeDoubleBE(v); return wrap(5, b, c); },
     enum: (v, c) => wrap(9, uintBuf(v), c),
     str: (s, c) => wrap(7, Buffer.concat([Buffer.from([0]), Buffer.from(String(s), 'utf8')]), c),
     bits: (arr, c) => {

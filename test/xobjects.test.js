@@ -230,7 +230,7 @@ t('EDE import: preview changes nothing; replace builds exactly the devices of th
   const p = ok(post('ede-import', { files: files(), mode: 'replace', dryRun: true })); assert.strictEqual(p.dryRun, true); assert.strictEqual(p.restarted, false);
   assert.deepStrictEqual(p.devices.map(d => [d.inst, d.action]), [[1001, 'new'], [1002, 'new'], [1003, 'new']]); assert.strictEqual(JSON.stringify(store.S.devices.map(d => [d.inst, d.objs.length])), before);
   const r = ok(post('ede-import', { files: files(), mode: 'replace' })); assert.strictEqual(r.restarted, true); assert.deepStrictEqual(r.warnings, []);
-  assert.deepStrictEqual(store.S.devices.map(d => [d.inst, d.objs.length]), [[1001, 345], [1002, 61], [1003, 23]]); assert.deepStrictEqual(store.S.devices.map(d => d.mac), [1, 2, 3]);
+  assert.deepStrictEqual(store.S.devices.map(d => [d.inst, d.objs.length]), [[1001, 346], [1002, 62], [1003, 24]]); assert.deepStrictEqual(store.S.devices.map(d => d.mac), [1, 2, 3]);
   assert.strictEqual(rp(0, 3, 117).v, 29, 'EDE units'); assert.ok(!obj('CAL:1'), 'old objects are gone');
   const d = store.S.devices[0]; assert.strictEqual(d._idx['BI:1'].activeText, 'Running'); assert.strictEqual(d.name, 'AHU-1 Simulator');
 });

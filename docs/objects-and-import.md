@@ -16,6 +16,27 @@ Add them from the web page (**Other objects** panel) or the API (`POST /bacnet-s
 
 Limits: Event_Parameters and Object_Property_Reference of an Event Enrollment are read-only over BACnet (use the API/UI). Prescale is informational. Access and life safety objects are state holders - they do not model credentials, schedules or real field devices.
 
+## Object types added in v1.5 (for Desigo CC / PXC7 style databases)
+
+Add them from the **Other objects** panel (leave the instance empty for the next free one) or `POST api/object-add` with `type` =
+`characterStringValue`, `integerValue`, `positiveIntegerValue`, `largeAnalogValue`, `bitStringValue`, `octetStringValue`, `dateValue`,
+`timeValue`, `dateTimeValue`, `datePatternValue`, `timePatternValue`, `dateTimePatternValue`, `structuredView`, `networkPort`,
+`trendLogMultiple` or `eventLog`. EDE files with these object types are imported too (present-value-default and units are used).
+
+| Object | Behaviour | Writable over BACnet |
+|---|---|---|
+| **Value objects** (39-50): CharacterString, Integer, Positive Integer, Large Analog (double), BitString, OctetString, Date, Time, DateTime, Date/Time/DateTime Pattern | Commandable: 16-level Priority_Array, Relinquish_Default, Current_Command_Priority, COV. Integer, Positive Integer and Large Analog have Units and COV_Increment; BitString has optional Bit_Text. Date, Time and DateTime values must be complete; the pattern objects accept wildcards (`*`), odd/even months and days, last day and a weekday. | Present_Value (with priority), Priority_Array, Relinquish_Default, COV_Increment |
+| **Structured View** (29) | Node_Type, Node_Subtype, Subordinate_List (objects in this device as `AI:1`, or in another as `1002/AI:1`) with Subordinate_Annotations. **Build structured view** (or `POST api/sv-build {deviceInstance, replace}`, or `"structuredView": true` when creating a device) makes a device view with one collection per kind of object. | Node_Type, Node_Subtype, Subordinate_List, Subordinate_Annotations |
+| **Network Port** (56) | Every device gets `NP:1` describing its port: by default the simulator's virtual network (Network_Type virtual, the virtual network number, the 1-byte MAC). Set `networkType` to `ipv4` (with `ipAddress`, `subnetMask`, `gateway`, `dnsServers`, `udpPort`, `ipMode`), `mstp` (`maxMaster`, `maxInfoFrames`) or `ethernet` (`macAddress`) to present it as a real controller would. Deleting NP:1 keeps it deleted. | - (read only) |
+| **Trend Log Multiple** (27) | Logs several points (`sources`, default the first four points) at a polled interval into BACnetLogMultipleRecords; ReadRange, buffer-ready notifications, start/stop times, stop when full. A missing point is logged as a failure. | Log_DeviceObjectProperty, Enable, Log_Interval, Buffer_Size, Record_Count (0 clears), notification settings |
+| **Event Log** (25) | Records every event notification its device generates (alarms, returns to normal, acknowledgements, buffer-ready), as the full ConfirmedEventNotification parameters; ReadRange. | Enable, Buffer_Size, Stop_When_Full, Record_Count (0 clears), notification settings |
+
+All objects now have **Property_List**. Values in the API are text: dates `2026-12-25`, times `07:30:00`, date-times `2026-12-25 07:30`,
+patterns `*-12-25`, `*-*-* Mon`, `*:30`, bit strings `10110000`, octet strings `0A1B2C`. For a value object `"value"` commands it at
+priority 8 (like the override of other objects), `"release": true` releases it, `"relinquishDefault"` sets the default and
+`"command": {"priority": 5, "value": ...}` writes any priority (`null` releases). The web page's **Trend and event logs** panel shows and
+configures trend logs, trend logs multiple and event logs (`GET api/trend?device=1001&object=TLM:1`, `POST api/trend-config` with `object`).
+
 ## EDE import page
 
 Open `http://<host>:8080/bacnet-sim/import` (a link is on the main page).

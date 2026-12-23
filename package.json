@@ -1,11 +1,11 @@
 {
   "name": "bacnet-sim",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "description": "BACnet/IP virtual router + BBMD device simulator with optional BACnet/SC hub: standalone Windows exe or Node-RED flow",
   "scripts": {
     "start": "node src/main.js",
-    "test": "node test/standalone.test.js && node test/sc-hub.test.js && node test/sc-node.test.js && node test/xobjects.test.js && node tools/ede-to-state.test.js && node node-red/test.js",
+    "test": "node test/standalone.test.js && node test/sc-hub.test.js && node test/sc-node.test.js && node test/objects.test.js && node test/xobjects.test.js && node tools/ede-to-state.test.js && node node-red/test.js",
     "bundle": "node build.js --bundle-only",
     "build": "node build.js",
     "flow": "node node-red/build-flow.js",

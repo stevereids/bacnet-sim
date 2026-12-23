@@ -69,7 +69,7 @@ t('Device addressed by wildcard instance 4194303; wrong MAC / un-addressed confi
   assert.strictEqual(udp(B.frame(rp(3, [8, 1001], 77), { dnet: 2000, dadr: Buffer.from([1]) })).length, 0, 'other network');
 });
 t('object-list array reads and segmentation abort', () => {
-  assert.strictEqual(read(1, [8, 1001], 76, 0).v, 346);   // 340 objects + 3 notification classes + trend log + schedule + device
+  assert.strictEqual(read(1, [8, 1001], 76, 0).v, 347);   // 340 objects + 3 notification classes + trend log + schedule + network port + device
   assert.deepStrictEqual(read(1, [8, 1001], 76, 1).v, { type: 8, inst: 1001 });
   const [m] = udp(to(1, rp(5, [8, 1001], 76))); from(m, 1); const { a } = unwrap(m); assert.strictEqual(a.type, 7); assert.strictEqual(a.reason, 4);
 });
@@ -165,7 +165,7 @@ t('admin API: add (auto MAC), clone, override, network change, delete', () => {
   assert.deepStrictEqual(store.S.devices.map(d => d.mac), [1, 2, 3, 4, 5]);
   assert.strictEqual(api('POST', 'device', { deviceInstance: 2002, mac: 4 }).payload.mac, 6, 'duplicate MAC reassigned');
   assert.strictEqual(api('POST', 'override', { deviceInstance: 2000, object: 'AI:1', value: 42.5, alarm: true }).payload.value, 42.5);
-  assert.strictEqual(api('GET', 'objects', undefined, { device: 2000 }).payload.length, 7);   // 2 AI + 3 notification classes + trend log + schedule
+  assert.strictEqual(api('GET', 'objects', undefined, { device: 2000 }).payload.length, 8);   // 2 AI + 3 notification classes + trend log + schedule + network port
   assert.strictEqual(api('POST', 'network', { network: 70000 }).statusCode, 400);
   assert.strictEqual(api('POST', 'network', { network: 55 }).statusCode, 200); assert.strictEqual(store.S.cfg.network, 55);
   assert.strictEqual(udp(bcastGlobal(B.apdu.whoIs(2000, 2000))).length, 1);
@@ -549,9 +549,9 @@ function readRange(mac, apdu) {
   return { first: !!(fl & 0x80), last: !!(fl & 0x40), more: !!(fl & 0x20), count, recs, seq, len: a.data.length };
 }
 t('every device gets one trend log and one schedule; object types and ReadRange advertised', () => {
-  assert.strictEqual(read(1, [8, 1001], 76, 0).v, 346);
+  assert.strictEqual(read(1, [8, 1001], 76, 0).v, 347);
   const last = i => { const r = rawRP(1, [8, 1001], 76, i); return r.objid(r.tag()); };
-  assert.deepStrictEqual([last(345), last(346)], [{ type: 17, inst: 1 }, { type: 20, inst: 1 }]);
+  assert.deepStrictEqual([last(345), last(346), last(347)], [{ type: 17, inst: 1 }, { type: 20, inst: 1 }, { type: 56, inst: 1 }]);
   assert.ok(store.S.devices.every(d => d._idx['TL:1'] && d._idx['SCH:1']));
   const ot = read(1, [8, 1001], 96).v, sv = read(1, [8, 1001], 97).v, bit = (b, n) => !!(b[1 + (n >> 3)] & (0x80 >> (n & 7)));
   assert.ok(bit(ot, 17) && bit(ot, 20)); assert.ok(bit(sv, 35), 'readRange bit');
@@ -761,7 +761,7 @@ t('Trend log buffer-ready reporting: threshold, class 3, BUFFER_READY event valu
     x = rd(1); v.prev = r.uint(x.len); x = rd(2); v.cur = r.uint(x.len); x = r.tag(); assert.ok(x.close && x.num === 10); x = r.tag(); assert.ok(x.close && x.num === 12); assert.ok(r.eof());
     return v;
   }
-  assert.strictEqual(read(1, [20, 1], 137).v, 50); assert.strictEqual(read(1, [20, 1], 17).v, 3); assert.strictEqual(read(1, [20, 1], 72).v, 1); assert.strictEqual(read(1, [20, 1], 136).v, 0);
+  assert.strictEqual(read(1, [20, 1], 137).v, 50); assert.strictEqual(read(1, [20, 1], 17).v, 3); assert.strictEqual(read(1, [20, 1], 72).v, 1); assert.strictEqual(read(1, [20, 1], 173).v, 0);
   assert.deepStrictEqual([...read(1, [20, 1], 35).v], [5, 0], 'buffer-ready reporting disabled by default'); assert.deepStrictEqual([...read(1, [20, 1], 0).v], [5, 0xE0]);
   assert.strictEqual(store.S.devices[0]._idx['NC:3'].name, 'NotificationClass_3'); assert.deepStrictEqual(store.S.devices[0]._idx['NC:3'].prio, [192, 192, 224]);
   assert.ok(advC(70).length >= 0); assert.ok(read(1, [20, 1], 140).v >= 1, 'counts records while disabled... then resets at threshold');
@@ -770,16 +770,16 @@ t('Trend log buffer-ready reporting: threshold, class 3, BUFFER_READY event valu
   let ev = evs(advC(3)); assert.strictEqual(ev.length, 1, 'one notification after the third record');
   const e1 = dec(ev[0]); assert.deepStrictEqual([e1.dev, e1.obj, e1.cls, e1.prio, e1.type, e1.notify, e1.ack, e1.from, e1.to], [{ type: 8, inst: 1001 }, { type: 20, inst: 1 }, 3, 224, 10, 1, 0, 0, 0]);
   assert.deepStrictEqual([e1.bufObj, e1.bufPid, e1.bufDev], [{ type: 20, inst: 1 }, 131, { type: 8, inst: 1001 }]); assert.ok(/buffer ready/.test(e1.text));
-  assert.strictEqual(e1.cur, read(1, [20, 1], 136).v, 'Last_Notified_Record = newest notified sequence number'); assert.ok(e1.cur - e1.prev >= 3);
+  assert.strictEqual(e1.cur, read(1, [20, 1], 173).v, 'Last_Notified_Record = newest notified sequence number'); assert.ok(e1.cur - e1.prev >= 3);
   assert.strictEqual(ev[0].payload[1], 0x0A); assert.strictEqual(B.parseApdu(B.parseFrame(ev[0].payload).apdu).type, 0);
   ev = evs(advC(3)).filter(m => dec(m).cur !== e1.cur); assert.strictEqual(ev.length, 1, 'unacknowledged confirmed notifications are retried, so ignore the retry of the first'); const e2 = dec(ev[0]); assert.strictEqual(e2.prev, e1.cur); assert.strictEqual(e2.cur - e2.prev, 3, 'records between notifications equals the threshold');
-  assert.strictEqual(read(1, [20, 1], 136).v, e2.cur); assert.ok(read(1, [20, 1], 140).v <= 3);
+  assert.strictEqual(read(1, [20, 1], 173).v, e2.cur); assert.ok(read(1, [20, 1], 140).v <= 3);
   assert.ok(store.S.log.some(l => l.svc === 'EventNotification' && /buffer-ready: 1 of 1 recipients/.test(l.info)));
   // the notified records can be fetched with ReadRange by sequence number
   const rg = readRange(1, rr([20, 1], 131, bySeq(e2.prev + 1, e2.cur - e2.prev))); assert.strictEqual(rg.count, 3); assert.strictEqual(rg.seq, e2.prev + 1);
   // to-normal reporting disabled: counters still reset, nothing sent
-  apiOk('POST', 'trend-config', { deviceInstance: 1001, notificationEnabled: false }); const before = read(1, [20, 1], 136).v; store.S.pending = [];
-  assert.strictEqual(evs(advC(7)).length, 0); assert.ok(read(1, [20, 1], 136).v > before, 'Last_Notified_Record advances even when not sent');
+  apiOk('POST', 'trend-config', { deviceInstance: 1001, notificationEnabled: false }); const before = read(1, [20, 1], 173).v; store.S.pending = [];
+  assert.strictEqual(evs(advC(7)).length, 0); assert.ok(read(1, [20, 1], 173).v > before, 'Last_Notified_Record advances even when not sent');
   // threshold 0 = off: records accumulate
   apiOk('POST', 'trend-config', { deviceInstance: 1001, notificationThreshold: 0, notificationEnabled: true }); advC(8); store.S.pending = []; assert.ok(read(1, [20, 1], 140).v >= 8); assert.strictEqual(evs(advC(2)).length, 0);
   // BACnet writes

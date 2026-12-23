@@ -12,7 +12,9 @@ They can also exchange messages with each other through the hub.
 ```
 
 Instead, the simulator can **join someone else's hub as a node** (`scNode`, see [Node mode](#node-mode-joining-an-external-hub)),
-for example a Desigo CC or PXC7 hub. Its devices then appear on that SC network. It is either the hub or a node, not both.
+for example a PXC7 or another controller acting as hub. Its devices then appear on that SC network. It is either the hub or a node, not both.
+(Desigo CC is always a BACnet/SC **node**, never a hub: to connect the simulator to Desigo CC, run the simulator as the hub, or join both to the same
+external hub.)
 
 The Node-RED flow has neither. It needs TLS sockets, which a Node-RED function node cannot open.
 
@@ -89,6 +91,9 @@ AES256-SHA256 or TripleDES-SHA1). The hub verifies that a node's certificate cha
 
 ## Desigo CC
 
+Desigo CC can only be a BACnet/SC node: it connects to a hub and cannot act as one. To test with Desigo CC, run the simulator as the
+hub (this page's quick start), or connect the simulator and Desigo CC as nodes of the same hub, for example a PXC7.
+
 Desigo CC's help topic *Creating and Importing Certificates for BACnet/SC* describes the general workflow: Desigo CC makes a
 certificate signing request, the hub side signs it and returns the signed certificate together with the root (CA) certificate.
 Here the simulator does the signing.
@@ -135,7 +140,7 @@ must be one of those names. For a full handshake trace, start with `--sc-trace`.
 ```json
 "scNode": {
   "enabled": true,
-  "primaryHub": "wss://awsad02.bms.local:47808",
+  "primaryHub": "wss://pxc7-hub.bms.local:443",
   "failoverHub": "",
   "pfxFile": "C:/bacnet-sim/certs/simulator.pfx",
   "keyPassphrase": "the export password",
@@ -143,7 +148,7 @@ must be one of those names. For a full handshake trace, start with `--sc-trace`.
 }
 ```
 
-or `bacnet-sim --sc-node wss://awsad02.bms.local:47808 [--sc-failover wss://...]` (certificate settings then come from `scNode`, or
+or `bacnet-sim --sc-node wss://pxc7-hub.bms.local:443 [--sc-failover wss://...]` (certificate settings then come from `scNode`, or
 from `scHub` when `scNode` has none).
 
 | Setting | Default | Meaning |
