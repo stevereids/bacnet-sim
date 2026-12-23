@@ -177,6 +177,19 @@ const to = (mac, apdu) => B.frame(apdu, { dnet: NET, dadr: Buffer.from([mac]), h
     r = await web('GET', 'xo?device=4444&object=SV:1'); assert.deepStrictEqual(r.json.fields.subordinates.map(s => s.annotation).slice(0, 2), ['Analog inputs', 'Binary outputs']);
     ok('new device with structuredView: true gets its view hierarchy');
 
+    // --- EDE import of the new types (present-value-default as text, units)
+    const HDR = '# keyname,device obj.-instance,object-name,object-type,object-instance,description,present-value-default,min-present-value,max-present-value,settable,supports COV,hi-limit,low-limit,state-text-reference,unit-code,vendor-specific-address\r\n';
+    const row = (k, ty, i, name, pv, unit) => [k, 5555, name, ty, i, name, pv || '', '', '', '', '', '', '', '', unit || '', ''].join(',');
+    const ede = HDR + [row('d', 8, 5555, 'PXC7-Sim'), row('c', 40, 1, 'Mode text', 'Comfort'), row('i', 45, 1, 'Counter', '-3', '98'), row('t', 50, 1, 'Start time', '06:45'),
+      row('v', 29, 1, 'Plant view'), row('m', 27, 1, 'Plant log'), row('e', 25, 1, 'Event log'), row('a', 0, 1, 'Temp')].join('\r\n') + '\r\n';
+    r = await web('POST', 'ede-import', { files: [{ name: 'pxc.csv', text: ede }], mode: 'add' }); assert.strictEqual(r.status, 200, r.text); assert.deepStrictEqual(r.json.warnings, [], r.text);
+    await sleep(1500);
+    r = await web('GET', 'xo?device=5555&object=CSV:1'); assert.strictEqual(r.json.fields.presentValue, 'Comfort'); assert.strictEqual(r.json.fields.name, 'Mode text');
+    r = await web('GET', 'xo?device=5555&object=IV:1'); assert.strictEqual(r.json.fields.presentValue, -3); assert.strictEqual(r.json.fields.units, 98);
+    r = await web('GET', 'xo?device=5555&object=TV:1'); assert.strictEqual(r.json.fields.presentValue, '06:45:00');
+    r = await web('GET', 'objects?device=5555'); const ek = r.json.map(o => o.k); for (const k of ['SV:1', 'TLM:1', 'EL:1', 'NP:1']) assert.ok(ek.includes(k), k + ' in ' + ek);
+    ok('EDE import (web page) of CharacterString, Integer, Time Value, Structured View, Trend Log Multiple and Event Log, with defaults and units');
+
     console.log('\nall ' + n + ' object tests passed');
   } catch (e) {
     console.error('\nFAILED:', e.stack || e); console.error('--- program output ---\n' + srv.output().slice(-3000)); process.exitCode = 1;
