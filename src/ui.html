@@ -139,9 +139,10 @@ function refresh(){loadNC();
 // trend log / schedule pickers: the instances of the current device
 var tsDev=null;
 function fillTS(pick){get('objects?device='+cur).then(function(list){if(!Array.isArray(list))return;tsDev=cur;
- [[/^(TL|TLM|EL):/,'tli'],[/^SCH:/,'sci']].forEach(function(p){var sel=document.getElementById(p[1]),keep=pick&&p[0].test(pick)?pick:sel.value;
-  var ins=list.filter(function(o){return p[0].test(o.k)}).map(function(o){return {i:o.k,n:o.name}});
-  sel.innerHTML=ins.length?ins.map(function(o){return '<option value="'+o.i+'">'+(p[1]==='sci'?o.i.split(':')[1]:o.i)+' '+esc(o.n)+'</option>'}).join(''):'<option value="">(none)</option>';
+ [[/^(TL|TLM|EL):/,'tli'],[/^SCH:/,'sci']].forEach(function(p){var sel=document.getElementById(p[1]),sch=p[1]==='sci',keep=pick&&p[0].test(pick)?(sch?pick.split(':')[1]:pick):sel.value;
+  // logs are picked by object key (TL:1, TLM:1, EL:1); schedules by instance number, as the schedule API expects
+  var ins=list.filter(function(o){return p[0].test(o.k)}).map(function(o){return {i:sch?o.k.split(':')[1]:o.k,n:o.name}});
+  sel.innerHTML=ins.length?ins.map(function(o){return '<option value="'+o.i+'">'+o.i+' '+esc(o.n)+'</option>'}).join(''):'<option value="">(none)</option>';
   if(ins.some(function(o){return o.i===keep}))sel.value=keep});
  if(!document.getElementById('tli').value){document.getElementById('tlf').style.display='none';document.getElementById('tlf2').style.display='none';document.getElementById('tlrec').innerHTML='';document.getElementById('tlstate').textContent='no trend log in this device';tlOn=false}else loadTL(true);
  if(!document.getElementById('sci').value){['scf','scw'].forEach(function(i){document.getElementById(i).style.display='none'});document.getElementById('scstate').textContent='no schedule in this device'}else loadSC()})}
