@@ -73,7 +73,7 @@ t('extra notification classes, schedules and trend logs are kept; unsupported ty
   const f = write('multi.csv', HDR + rows.join('\r\n') + '\r\n'), o2 = path.join(tmp, 'multi.json'), r = run([f, '-o', o2]); assert.strictEqual(r.status, 0, r.stderr);
   assert.ok(/5 object\(s\) of type/.test(r.stderr) || /not supported/.test(r.stderr), r.stderr);
   const d = load(o2).devices[0], ids = t => d.objs.filter(x => x.t === t).map(x => x.i);
-  assert.deepStrictEqual([ids('NC'), ids('SCH'), ids('TL')], [[1, 2, 3, 4, 5], [1, 2, 3], [1, 2, 3, 4]]); assert.strictEqual(d.objs.length, 3 + 5 + 3 + 4);
+  assert.deepStrictEqual([ids('NC'), ids('SCH'), ids('TL')], [[1, 2, 3, 4, 5], [1, 2, 3], [1, 2, 3, 4]]); assert.strictEqual(d.objs.length, 3 + 5 + 3 + 4 + 2);   // + Group and Program (supported since v1.6)
   assert.deepStrictEqual(d.objs.filter(x => x.t === 'TL').map(x => x.src), ['AI:1', 'AI:2', 'AI:3', 'AI:1']); assert.strictEqual(d.objs.find(x => x.t === 'NC' && x.i === 5).name, 'Class5');
 });
 

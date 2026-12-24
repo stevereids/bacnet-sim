@@ -10,7 +10,8 @@ const B = (() => {
   }
 
   const OT = { AI: 0, AO: 1, AV: 2, BI: 3, BO: 4, BV: 5, CAL: 6, DEV: 8, EE: 9, LP: 12, MSI: 13, MSO: 14, NC: 15, SCH: 17, MSV: 19, TL: 20, LSP: 21, LSZ: 22, ACC: 23, AD: 30, AP: 33,
-    EL: 25, TLM: 27, SV: 29, BSV: 39, CSV: 40, DPV: 41, DV: 42, DTPV: 43, DTV: 44, IV: 45, LAV: 46, OSV: 47, PIV: 48, TPV: 49, TV: 50, NP: 56 };
+    EL: 25, TLM: 27, SV: 29, BSV: 39, CSV: 40, DPV: 41, DV: 42, DTPV: 43, DTV: 44, IV: 45, LAV: 46, OSV: 47, PIV: 48, TPV: 49, TV: 50, NP: 56,
+    SG: 60, TMR: 31, AVG: 18, PC: 24, LC: 28, CMD: 7, PRG: 16, GRP: 11, GG: 26 };
   const OTN = {}; for (const k in OT) OTN[OT[k]] = k;
 
   const PID = {
@@ -36,7 +37,15 @@ const B = (() => {
     'property-list': 371, 'current-command-priority': 431, 'bit-text': 343, 'node-type': 208, 'node-subtype': 207, 'subordinate-list': 211, 'subordinate-annotations': 210,
     'network-type': 427, 'protocol-level': 482, 'network-number': 425, 'network-number-quality': 426, 'changes-pending': 416, 'mac-address': 423, 'link-speed': 420, 'apdu-length': 399,
     'bacnet-ip-mode': 408, 'ip-address': 400, 'bacnet-ip-udp-port': 412, 'ip-subnet-mask': 411, 'ip-default-gateway': 401, 'ip-dns-server': 406, 'bbmd-accept-fd-registrations': 413, 'max-master': 64, 'max-info-frames': 63,
-    'notification-threshold': 137, 'records-since-notification': 140, 'last-notify-record': 173
+    'notification-threshold': 137, 'records-since-notification': 140, 'last-notify-record': 173,
+    'present-stage': 493, 'stages': 494, 'stage-names': 495, 'target-references': 496, 'priority-for-writing': 88, 'timer-state': 398, 'timer-running': 397, 'update-time': 189,
+    'last-state-change': 395, 'expiration-time': 270, 'initial-timeout': 394, 'default-timeout': 393, 'min-pres-value': 69, 'max-pres-value': 65, 'resolution': 106, 'state-change-values': 396,
+    'list-of-object-property-references': 54, 'minimum-value': 136, 'minimum-value-timestamp': 150, 'average-value': 125, 'variance-value': 151, 'maximum-value': 135, 'maximum-value-timestamp': 149,
+    'attempted-samples': 124, 'valid-samples': 146, 'object-property-reference': 78, 'window-interval': 147, 'window-samples': 148, 'input-reference': 181, 'scale-factor': 188, 'adjust-value': 176,
+    'count': 177, 'count-change-time': 179, 'count-before-change': 178, 'cov-period': 180, 'requested-shed-level': 218, 'start-time': 142, 'shed-duration': 219, 'duty-window': 213, 'enable': 133,
+    'expected-shed-level': 214, 'actual-shed-level': 212, 'shed-levels': 221, 'shed-level-descriptions': 220, 'full-duty-baseline': 215, 'state-description': 222, 'in-process': 47,
+    'all-writes-successful': 9, 'action': 2, 'action-text': 3, 'program-state': 92, 'program-change': 90, 'reason-for-halt': 100, 'description-of-halt': 29, 'program-location': 91, 'instance-of': 48,
+    'list-of-group-members': 53, 'group-members': 345, 'group-member-names': 346, 'member-status-flags': 347, 'requested-update-interval': 348, 'update-interval': 118
   };
   const PN = {}; for (const k in PID) PN[PID[k]] = k;
 

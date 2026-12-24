@@ -37,6 +37,46 @@ priority 8 (like the override of other objects), `"release": true` releases it, 
 `"command": {"priority": 5, "value": ...}` writes any priority (`null` releases). The web page's **Trend and event logs** panel shows and
 configures trend logs, trend logs multiple and event logs (`GET api/trend?device=1001&object=TLM:1`, `POST api/trend-config` with `object`).
 
+## HVAC plant control objects (v1.6)
+
+These objects let you glue simulated points together into control sequences. Several of them **command other objects**: a target
+is `"BO:1"` (this device) or `"1002/BO:1"` (another simulated device). A commandable target is written at the object's
+Priority_For_Writing; a non-commandable value object (AV, BV, MSV without priority array) gets its value directly.
+
+Add them from **Other objects** or `POST api/object-add` with `type` = `staging`, `timer`, `averaging`, `pulseConverter`,
+`loadControl`, `command`, `program`, `group` or `globalGroup`; configure them with `POST api/xo-config` (`GET api/xo` lists the settable
+fields). EDE files with these types import too.
+
+| Object | What it does | Settings (xo-config) | Writable over BACnet |
+|---|---|---|---|
+| **Staging** (60) | Present_Value (REAL, commandable) picks a stage: the highest stage whose limit is reached; a stage is only left when the value falls below limit - deadband. Each stage's bit string switches the targets on/off. Below the first limit (stage 0) all targets are off. | `stages: [{limit, deadband, values: "110", name}]`, `targets`, `priority`, `units`, `min`, `max`, `value` / `release` / `command` | Present_Value, Priority_Array, Relinquish_Default, Priority_For_Writing, Target_References, Stage_Names |
+| **Timer** (31) | Idle / running / expired, Present_Value = time left (ms). Writes its State_Change_Values to the targets on each transition (default: 1 when started, 0 when it expires or is stopped), e.g. a fan run-on. | `start: true` or seconds, `stop`, `expire`, `defaultTimeout` (s), `targets`, `stateChangeValues: {idleToRunning: 1, runningToExpired: 0, ...}`, `priority`, `minimum`, `maximum` | Present_Value (starts it; 0 = expire), Timer_Running, Default_Timeout, Priority_For_Writing, List_Of_Object_Property_References |
+| **Averaging** (18) | Minimum, average, maximum and variance of a point over a sliding window (Window_Interval seconds, Window_Samples samples), with time stamps. | `source`, `windowInterval`, `windowSamples`, `reset` | Attempted_Samples (0 resets), Window_Interval, Window_Samples, Object_Property_Reference |
+| **Pulse Converter** (24) | Counts pulses from an Accumulator (with roll-over) or the rising edges of a binary point; Present_Value = pulses x Scale_Factor. | `input`, `scaleFactor`, `units`, `adjust`, `covInc` | Adjust_Value (adds to Present_Value, records Count_Before_Change), Scale_Factor, COV_Increment |
+| **Load Control** (28) | Shed state machine: inactive, request-pending (start time in the future), compliant for Shed_Duration minutes (0 = until cancelled), then inactive. Simulator extension: `target` is held at the shed limit (Full_Duty_Baseline x percent, or baseline - amount) while compliant. | `requestedShedLevel: {percent \| level \| amount}`, `startTime` ("2026-12-24 17:00" or "now"), `shedDuration`, `enable`, `fullDutyBaseline`, `shedLevels`, `target`, `priority`, `nonCompliant` | Requested_Shed_Level, Start_Time, Shed_Duration, Duty_Window, Enable, Full_Duty_Baseline |
+| **Command** (7) | Writing Present_Value = n runs action list n: writes to other objects in order, waiting each post-delay (In_Process, All_Writes_Successful; busy while running). | `actions: [{text, commands: [{object, value, priority, postDelay, quitOnFailure}]}]`, `run` | Present_Value |
+| **Program** (16) | Program_State follows Program_Change (load, run, halt, restart, unload); Program_Change returns to ready. Simulator extension: `runTarget` is 1 while running, 0 otherwise. | `programChange`, `runTarget`, `priority`, `location`, `instanceOf` | Program_Change |
+| **Group** (11) | Present_Value = the members' properties as a list of ReadAccessResult (like ReadPropertyMultiple). | `members: [{object: "AI:1", properties: ["presentValue", "objectName"]}, "AI:2"]` | - |
+| **Global Group** (26) | Present_Value = an array of BACnetPropertyAccessResult for members in this or another simulated device; Member_Status_Flags is the OR of the members' status flags. | `members: ["AI:1", {object: "1002/AI:1", property: 85, name: "..."}]` | Group_Members, Group_Member_Names, Requested_Update_Interval |
+
+Example - two boilers staged from a PID loop:
+
+```powershell
+$b = @{ deviceInstance = 1001; object = 'SG:1'; set = @{ targets = @('BO:1','BO:2'); stages = @(@{limit=10;deadband=5;values='10'}, @{limit=60;deadband=10;values='11'}) } }
+Invoke-RestMethod "$api/xo-config" -Method Post -ContentType 'application/json' -Body ($b | ConvertTo-Json -Depth 5)
+# point the loop's output at the staging object: xo-config LP:1 set mv = 'SG:1'; the loop output (0-100 %) then drives the stages
+```
+
+## Database_Revision
+
+Database_Revision (Device property 155) goes up by one whenever an object is added or deleted or an object or device is renamed -
+through the web page, the API, an EDE import or a BACnet write. Value changes, alarms and restarts do not change it, and it never goes
+back: a device that is deleted and created again (also by an EDE import in replace mode) continues from its last revision. Every change
+is written to the protocol log (`Database_Revision 41 -> 42 (reason)`).
+
+To test how a client reacts, set it by hand while the simulator runs: the **DB revision** column of the Devices panel has **+1** and
+**Set**, or `POST api/db-revision {"deviceInstance":1001,"value":500}` (or `"increment": true`).
+
 ## EDE import page
 
 Open `http://<host>:8080/bacnet-sim/import` (a link is on the main page).

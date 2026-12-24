@@ -21,9 +21,10 @@ const S = context.get('S') || (() => {
 })();
 S.cfg = S.cfg || { network: __NETWORK__, localWhoIs: true };   // virtual BACnet network behind the router
 S.bind = S.bind || {}; S.alarmQ = S.alarmQ || []; S.askAt = S.askAt || {};   // device bindings learned from I-Am; queued event notifications awaiting address resolution
+S.revs = S.revs || {};                                        // highest Database_Revision given to each device instance (persisted)
 S.fdt = S.fdt || []; S.fd = S.fd || { enabled: true, max: 32 };   // BBMD foreign device table (not persisted: clients re-register)
 const out = [[], [], []];
-const ORDER = ['AI', 'AO', 'AV', 'BI', 'BO', 'BV', 'MSI', 'MSO', 'MSV', 'NC', 'SCH', 'TL', 'CAL', 'EE', 'LP', 'LSP', 'LSZ', 'ACC', 'AD', 'AP', 'BSV', 'CSV', 'DPV', 'DV', 'DTPV', 'DTV', 'IV', 'LAV', 'OSV', 'PIV', 'TPV', 'TV', 'TLM', 'EL', 'SV', 'NP'];
+const ORDER = ['AI', 'AO', 'AV', 'BI', 'BO', 'BV', 'MSI', 'MSO', 'MSV', 'NC', 'SCH', 'TL', 'CAL', 'EE', 'LP', 'LSP', 'LSZ', 'ACC', 'AD', 'AP', 'BSV', 'CSV', 'DPV', 'DV', 'DTPV', 'DTV', 'IV', 'LAV', 'OSV', 'PIV', 'TPV', 'TV', 'TLM', 'EL', 'SV', 'NP', 'SG', 'TMR', 'AVG', 'PC', 'LC', 'CMD', 'PRG', 'GRP', 'GG'];
 const SVC = { 27: 'LifeSafetyOperation', 26: 'ReadRange', 0: 'AcknowledgeAlarm', 29: 'GetEventInformation', 5: 'SubscribeCOV', 12: 'ReadProperty', 14: 'ReadPropertyMultiple', 15: 'WriteProperty' };
 const isAn = t => t === 'AI' || t === 'AO' || t === 'AV';
 const isBin = t => t === 'BI' || t === 'BO' || t === 'BV';
@@ -33,7 +34,7 @@ const key = o => o.t + ':' + o.i;
 const pvOf = o => { if (o.pa) { for (const v of o.pa) if (v !== null && v !== undefined) return v; return o.rd; } return o.value; };
 const flagsOf = o => [!!(o.ev && o.ev.state), !!o.fault, false, !!o.oos];   // in-alarm follows the intrinsic event state
 const evState = o => (o.ev ? o.ev.state : 0);   // 0 normal, 2 offnormal, 3 high-limit, 4 low-limit
-const XENC = { CAL: E.bool, EE: E.real, LP: E.real, LSP: E.enum, LSZ: E.enum, ACC: E.uint, AD: E.enum };
+const XENC = { CAL: E.bool, EE: E.real, LP: E.real, LSP: E.enum, LSZ: E.enum, ACC: E.uint, AD: E.enum, SG: E.real, PC: E.real, TMR: E.uint, LC: E.enum, CMD: E.uint };
 const encVal = (o, v) => VK[o.t] ? encV(o, v) : XENC[o.t] ? XENC[o.t](v) : isAn(o.t) ? E.real(v) : isBin(o.t) ? E.enum(v) : E.uint(v);
 
 // ------------------------------------------------------------- logging / tx
@@ -91,7 +92,7 @@ function propIds(o, which) {
   return which === 105 ? req : which === 80 ? opt : req.concat(opt);
 }
 const SERVICES = (() => { const a = Array(41).fill(false); [0, 1, 2, 5, 12, 14, 15, 26, 27, 28, 29, 34, 35, 39].forEach(i => a[i] = true); return a; })();
-const OBJTYPES = (() => { const a = Array(60).fill(false); [0, 1, 2, 3, 4, 5, 6, 8, 9, 12, 13, 14, 15, 17, 19, 20, 21, 22, 23, 25, 27, 29, 30, 33, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 56].forEach(i => a[i] = true); return a; })();
+const OBJTYPES = (() => { const a = Array(64).fill(false); [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 56, 60].forEach(i => a[i] = true); return a; })();
 
 function getProp(dev, o, pid) {
   const T = o.t;
@@ -240,8 +241,9 @@ function doWP(dev, c, a) {
   const vals = []; let dests = null, sp = null;
   if (pid === 123) sp = parseWeekly(r);
   else if (pid === 38 && idx !== 0) sp = parseExceptions(r);
-  else if (pid === 54 || pid === 132) sp = parseRefs(r);
-  else if (pid === 211) sp = parseDevObjRefs(r);
+  else if (pid === 54 || pid === 132 || pid === 78 || pid === 345) sp = parseRefs(r);
+  else if (pid === 211 || pid === 496) sp = parseDevObjRefs(r);
+  else if (pid === 218) sp = parseShedLevel(r);
   else if (pid === 23) sp = parseCal(r);
   else if (pid === 102) { dests = []; for (; ;) { const p = r.peekTag(); if (!p) throw new B.Err('reject', 4); if (p.ctx && p.close && p.num === 3) { r.tag(); break; } dests.push(readDest(r)); } }
   else for (; ;) { const p = r.peekTag(); if (!p) throw new B.Err('reject', 4); if (p.ctx && p.close && p.num === 3) { r.tag(); break; } vals.push(r.app()); }
@@ -578,7 +580,7 @@ function covScan(dev, o) {
   const k = key(o), pv = pvOf(o), fl = flagsOf(o).join();
   for (const s of S.subs) {
     if (s.dev !== dev.inst || s.obj !== k) continue;
-    const chg = (isAn(o.t) || o.t === 'LP' || numV(o.t)) ? (o.covInc > 0 ? Math.abs(pv - s.lastPv) >= o.covInc : pv !== s.lastPv) : JSON.stringify(pv) !== JSON.stringify(s.lastPv);
+    const chg = (isAn(o.t) || o.t === 'LP' || numV(o.t) || o.t === 'SG' || o.t === 'PC') ? (o.covInc > 0 ? Math.abs(pv - s.lastPv) >= o.covInc : pv !== s.lastPv) : JSON.stringify(pv) !== JSON.stringify(s.lastPv);
     if (chg || fl !== s.lastFl) covNotify(dev, o, s);
   }
 }
@@ -636,6 +638,7 @@ function confirmed(c, a, dev) {
     log('RX', name, src, dst, res.info);
     reply(dev, c, res.apdu, name + '-ACK', res.info);
     if (res.after) try { res.after(); } catch (e) { node.warn(e.stack || e.message); }   // the reply has gone: never send a second one
+    if (a.svc === 15) dbCheck(dev, 'changed by WriteProperty from ' + src);
   } catch (e) {
     let apdu, kind;
     if (e instanceof B.Err) {
@@ -1017,8 +1020,9 @@ function rx(msg) {
 // Every type has a defaults function (XD); xoInit() fills in whatever a state file or an EDE import leaves out, so older files keep loading.
 const XN = { CAL: 'Calendar', EE: 'EventEnrollment', LP: 'Loop', LSP: 'LifeSafetyPoint', LSZ: 'LifeSafetyZone', ACC: 'Accumulator', AD: 'AccessDoor', AP: 'AccessPoint',
   BSV: 'BitStringValue', CSV: 'CharacterStringValue', DPV: 'DatePatternValue', DV: 'DateValue', DTPV: 'DateTimePatternValue', DTV: 'DateTimeValue', IV: 'IntegerValue', LAV: 'LargeAnalogValue',
-  OSV: 'OctetStringValue', PIV: 'PositiveIntegerValue', TPV: 'TimePatternValue', TV: 'TimeValue', SV: 'StructuredView', NP: 'NetworkPort' };
-const XO = { CAL: 1, EE: 1, LP: 1, LSP: 1, LSZ: 1, ACC: 1, AD: 1, AP: 1, BSV: 1, CSV: 1, DPV: 1, DV: 1, DTPV: 1, DTV: 1, IV: 1, LAV: 1, OSV: 1, PIV: 1, TPV: 1, TV: 1, SV: 1, NP: 1 };
+  OSV: 'OctetStringValue', PIV: 'PositiveIntegerValue', TPV: 'TimePatternValue', TV: 'TimeValue', SV: 'StructuredView', NP: 'NetworkPort',
+  SG: 'Staging', TMR: 'Timer', AVG: 'Averaging', PC: 'PulseConverter', LC: 'LoadControl', CMD: 'Command', PRG: 'Program', GRP: 'Group', GG: 'GlobalGroup' };
+const XO = { CAL: 1, EE: 1, LP: 1, LSP: 1, LSZ: 1, ACC: 1, AD: 1, AP: 1, BSV: 1, CSV: 1, DPV: 1, DV: 1, DTPV: 1, DTV: 1, IV: 1, LAV: 1, OSV: 1, PIV: 1, TPV: 1, TV: 1, SV: 1, NP: 1, SG: 1, TMR: 1, AVG: 1, PC: 1, LC: 1, CMD: 1, PRG: 1, GRP: 1, GG: 1 };
 const noEv = () => ({ state: 0, ack: [true, true, true], ts: [null, null, null], pend: null });
 const XD = {
   CAL: () => ({ desc: 'Calendar', entries: [], value: false, oos: false, fault: false }),
@@ -1134,9 +1138,10 @@ function xoProp(dev, o, pid) {
   switch (pid) {
     case 75: return { b: E.objId(OT[T], o.i) }; case 77: return { b: E.str(o.name) }; case 79: return { b: E.enum(OT[T]) }; case 28: return { b: E.str(o.desc || '') };
     case 111: return { b: E.bits(flagsOf(o)) }; case 36: return { b: E.enum(xoEvState(o)) }; case 103: return { b: E.enum(o.fault ? 7 : 0) };
-    case 81: if (T !== 'CAL' && T !== 'EE' && T !== 'SV') return { b: E.bool(!!o.oos) }; throw bad();
+    case 81: if (T !== 'CAL' && T !== 'EE' && T !== 'SV' && T !== 'AVG' && T !== 'CMD' && T !== 'GRP') return { b: E.bool(!!o.oos) }; throw bad();
   }
   if (VK[T]) return valProp(o, pid);
+  if (HV[T]) return hvProp(dev, o, pid);
   if (T === 'SV') return svProp(o, pid);
   if (T === 'NP') return npProp(dev, o, pid);
   switch (T) {
@@ -1210,6 +1215,7 @@ function xoWrite(dev, o, pid, idx, vals, sp, prio) {
   const re = () => need('real');
   if (pid === 23 && T === 'CAL') { o.entries = sp; xoTick(dev, o, Date.now(), 0); return; }
   if (T === 'SV' && (pid === 211 || pid === 210)) return svWrite(o, pid, idx, vals, sp);
+  if (HV[T] && pid !== 28) return hvWrite(dev, o, pid, idx, vals, sp, prio);
   if (VK[T] && pid !== 28 && pid !== 81) return valWrite(o, pid, idx, vals, prio);
   if (vals.length !== 1) throw bad(37);
   if (pid === 28) { o.desc = need('string'); return; }
@@ -1244,6 +1250,7 @@ function xoWrite(dev, o, pid, idx, vals, sp, prio) {
 
 // ---- simulation (one call per object per second)
 function xoTick(dev, o, now, dt) {
+  if (HV[o.t]) return hvTick(dev, o, now);
   switch (o.t) {
     case 'CAL': { const d = new Date(now); o.value = o.entries.some(e => calMatch(e, d)); break; }
     case 'EE': {
@@ -1329,6 +1336,7 @@ function xoJson(o) {
       format: { bits: '"10110000" (first bit first)', str: 'any text', date: VPAT[o.t] ? 'YYYY-MM-DD with * / odd / even / last, optional weekday ("*-*-* Mon")' : 'YYYY-MM-DD', time: VPAT[o.t] ? 'hh:mm:ss with * for any part' : 'hh:mm:ss',
         dt: VPAT[o.t] ? 'YYYY-MM-DD hh:mm:ss with * for any part' : 'YYYY-MM-DD hh:mm:ss', int: 'whole number', uint: 'whole number >= 0', double: 'number', oct: 'hex bytes, e.g. "0A1B2C"' }[VK[o.t]] };
   }
+  if (HV[o.t]) return hvJson(dev0(o) || S.devices[0], o);
   if (o.t === 'SV') { j.nodeType = NODE_TYPES[o.nodeType] || o.nodeType; j.subordinates = o.subs.map((s0, i) => ({ object: s0, annotation: o.annots[i] || '' })); delete j.subs; delete j.annots; return { object: key(o), type: XN[o.t], fields: j, settable: ['name', 'desc', 'nodeType', 'nodeSubtype', 'subordinates'] }; }
   if (o.t === 'NP') {
     const f = { name: o.name, desc: o.desc, networkType: o.ntype, networkNumber: o.netnum === null ? S.cfg.network : o.netnum, macAddress: npMac(dev0(o), o).toString('hex'), linkSpeed: o.speed, oos: o.oos, fault: o.fault };
@@ -1340,6 +1348,7 @@ function xoJson(o) {
 }
 function xoApply(dev, o, b) {
   const num = (v, n) => { const x = Number(v); if (v === '' || v === null || !isFinite(x)) throw new Error(n + ' must be a number'); return x; };
+  if (HV[o.t]) return hvApply(dev, o, b);
   if (VK[o.t] || o.t === 'SV' || o.t === 'NP') return xoApply2(dev, o, b, num);
   const spec = XF[o.t];
   for (const k of Object.keys(b)) {
@@ -1545,7 +1554,7 @@ function svBuild(dev, replace) {                            // a root view for t
     sv.subs = members.map(key); sv.annots = members.map(o => o.desc || o.name);
     root.subs.push(key(sv)); root.annots.push(label); made.push(sv);
   }
-  dev.objs.push(...made); devIdx(dev); dev.dbRev = (dev.dbRev || 1) + 1; S.dirty = true;
+  dev.objs.push(...made); devIdx(dev); S.dirty = true;
   return made.map(key);
 }
 
@@ -1693,9 +1702,431 @@ function xoApply2(dev, o, b, num) {                       // value objects, Stru
   }
 }
 const dev0 = o => S.devices.find(d => d.objs.includes(o));
+// ------------------------------------------------------------- HVAC plant control objects: Staging (60), Timer (31), Averaging (18),
+// Pulse Converter (24), Load Control (28), Command (7), Program (16), Group (11), Global Group (26)
+// The "glue": these objects command other objects' Present_Value (at their Priority_For_Writing), so simulated inputs and outputs can be
+// tied together inside the simulator. A target is "BO:1" (this device) or "1002/BO:1" (another simulated device).
+const HV = { SG: 1, TMR: 1, AVG: 1, PC: 1, LC: 1, CMD: 1, PRG: 1, GRP: 1, GG: 1 };
+const glueObj = (dev, k) => { const m = /^(?:(\d+)\/)?([A-Z]+:\d+)$/.exec(String(k || '').trim()); if (!m) return null; const d = m[1] === undefined ? dev : S.devices.find(x => x.inst === Number(m[1])); return d && d._idx[m[2]] ? { d, o: d._idx[m[2]] } : null; };
+function glueVal(o, v) {                                    // value for o's Present_Value, or undefined when it cannot take it
+  if (v === null) return null;
+  if (isBin(o.t)) return v === true || v === 'active' || Number(v) >= 1 ? 1 : 0;
+  if (isMs(o.t)) { const x = Math.round(Number(v)); return x >= 1 && x <= o.states ? x : undefined; }
+  if (VK[o.t]) { try { return numV(o.t) ? vCheck(o, o.t === 'LAV' ? Number(v) : Math.round(Number(v)), true) : vParse(o, v); } catch (e) { return undefined; } }
+  if (isAn(o.t) || o.t === 'SG' || o.t === 'LP') { const x = typeof v === 'boolean' ? (v ? 1 : 0) : Number(v); return isFinite(x) ? x : undefined; }
+  return undefined;
+}
+function cmdWrite(dev, k, v, prio) {                        // command another object; null releases the priority. true = done
+  const g = glueObj(dev, k); if (!g) return false;
+  const { d, o } = g, x = glueVal(o, v); if (x === undefined) return false;
+  if (o.pa) { if (prio === 6 && isBin(o.t)) return false; if (o.pa[prio - 1] === x) return true; o.pa[prio - 1] = x; }
+  else { if (x === null) return true; if (isInput(o.t) && !o.oos) return false; if (o.value === x) return true; o.value = x; }
+  S.dirty = true; afterChange(d, o); return true;
+}
+const glueRead = (dev, k) => { const g = glueObj(dev, k); if (!g) return undefined; const v = pvOf(g.o); return typeof v === 'number' ? v : typeof v === 'boolean' ? (v ? 1 : 0) : undefined; };
+const dtText = ms => ms ? new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace('T', ' ') : null;
+const dtParse = (v, n) => { if (v === null || v === '' || v === undefined) return null; if (v === 'now') return Date.now(); const t = Date.parse(String(v).replace(' ', 'T')); if (isNaN(t)) throw new Error(n + ' must be a date-time such as 2026-12-24 17:00, or "now"'); return t; };
+const keyRef = k => { const m = /^(?:(\d+)\/)?([A-Z]+):(\d+)$/.exec(String(k || '')); return m && OT[m[2]] !== undefined ? { dev: m[1] === undefined ? undefined : Number(m[1]), type: OT[m[2]], inst: Number(m[3]) } : null; };
+const refKey = r => (r.dev !== undefined ? r.dev + '/' : '') + (OTN[r.type] || r.type) + ':' + r.inst;
+const encKeyRef = (k, pid) => { const r = keyRef(k) || { type: 0, inst: 4194303 }; return encRef({ type: r.type, inst: r.inst, pid: pid || 85, dev: r.dev }); };
+const glueCheck = (dev, list, what) => { for (const k of list) if (!glueObj(dev, k)) throw new Error(what + ' "' + k + '" does not exist (use "BO:1", or "1002/BO:1" for another device)'); return list.map(String); };
+const TMR_TR = ['idleToRunning', 'runningToIdle', 'runningToRunning', 'runningToExpired', 'forcedToExpired', 'expiredToIdle', 'expiredToRunning'];
+const SHED = ['inactive', 'request-pending', 'compliant', 'non-compliant'];
+const PRG_STATE = ['idle', 'loading', 'running', 'waiting', 'halted', 'unloading'], PRG_CHANGE = ['ready', 'load', 'run', 'halt', 'restart', 'unload'];
+const pidOf = p => typeof p === 'number' ? p : /^\d+$/.test(String(p)) ? Number(p) : B.PID[String(p).replace(/_/g, '-').replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase()];
+
+const HV_DEF = {
+  SG: () => ({ desc: 'Staging', pa: Array(16).fill(null), rd: 0, units: 98, min: 0, max: 100, prio: 10, stage: 0, targets: [], stageNames: ['Stage 1', 'Stage 2', 'Stage 3'],
+    stages: [{ limit: 20, values: [true, false, false], db: 5 }, { limit: 50, values: [true, true, false], db: 5 }, { limit: 80, values: [true, true, true], db: 5 }], oos: false, fault: false }),
+  TMR: () => ({ desc: 'Timer', state: 0, exp: null, upd: null, last: 0, initial: 0, dflt: 60000, min: 1000, max: 86400000, res: 1000, prio: 10, targets: [],
+    scv: [1, 0, null, 0, 0, null, 1], oos: false, fault: false }),
+  AVG: () => ({ desc: 'Averaging', src: '', win: 900, n: 15, samples: [], attempted: 0, minTs: null, maxTs: null }),
+  PC: () => ({ desc: 'Pulse converter', input: '', value: 0, units: 18, scale: 1, adjust: 0, count: 0, upd: null, cct: null, cbc: 0, covInc: 1, covPeriod: 0, oos: false, fault: false }),
+  LC: () => ({ desc: 'Load control', state: 0, req: { type: 0, v: 100 }, start: null, dur: 60, duty: 15, enable: true, actual: { type: 0, v: 100 }, levels: [1, 2, 3],
+    levelDesc: ['Light shed', 'Medium shed', 'Heavy shed'], baseline: 100, stateDesc: '', target: '', prio: 9, nonCompliant: false, oos: false, fault: false }),
+  CMD: () => ({ desc: 'Command', value: 0, inProcess: false, allOk: true, actions: [] }),
+  PRG: () => ({ desc: 'Program', state: 0, change: 0, reason: 0, haltText: '', location: 'main', instanceOf: 'Simulated HVAC sequence', runTarget: '', prio: 10, oos: false, fault: false }),
+  GRP: () => ({ desc: 'Group', members: [] }),
+  GG: () => ({ desc: 'Global group', members: [], names: [], upd: 0, reqUpd: 0, oos: false, fault: false })
+};
+const HV_REQ = {
+  SG: [[75, 77, 79, 85, 493, 494, 111, 36, 103, 81, 117, 496, 88, 69, 65, 87, 104], [28, 495]],
+  TMR: [[75, 77, 79, 85, 111, 398, 397], [28, 103, 81, 189, 395, 270, 394, 393, 69, 65, 106, 396, 54, 88]],
+  AVG: [[75, 77, 79, 136, 125, 135, 124, 146, 78, 147, 148], [28, 150, 151, 149]],
+  PC: [[75, 77, 79, 85, 111, 36, 81, 117, 188, 176, 177, 189, 179, 178], [28, 103, 181, 22, 180]],
+  LC: [[75, 77, 79, 85, 111, 36, 218, 142, 219, 213, 133, 214, 212, 221, 220], [28, 103, 215, 222]],
+  CMD: [[75, 77, 79, 85, 47, 9, 2], [28, 3]],
+  PRG: [[75, 77, 79, 92, 90, 111, 81], [28, 100, 29, 91, 48, 103]],
+  GRP: [[75, 77, 79, 53, 85], [28]],
+  GG: [[75, 77, 79, 345, 85, 111, 36, 347, 81], [28, 346, 118, 348, 103]]
+};
+for (const t of ['SG', 'TMR', 'AVG', 'PC', 'LC', 'CMD', 'PRG', 'GRP', 'GG']) { XD[t] = () => HV_DEF[t](); XREQ[t] = HV_REQ[t]; }
+const shedEnc = l => l.type === 2 ? E.real(l.v, 2) : E.uint(l.v, l.type);                 // BACnetShedLevel CHOICE
+const shedDefault = t => ({ type: t, v: t === 0 ? 100 : 0 });
+const isShedDefault = l => l.type === 0 ? l.v === 100 : l.v === 0;
+const shedText = l => l.type === 0 ? l.v + ' %' : l.type === 1 ? 'level ' + l.v : l.v + ' (amount)';
+
+function hvProp(dev, o, pid) {
+  const bad = () => new B.Err('error', 2, 32);
+  switch (o.t) {
+    case 'SG': switch (pid) {
+      case 85: return { b: E.real(pvOf(o)) }; case 87: return { a: o.pa.map(v => v === null ? E.null() : E.real(v)) }; case 104: return { b: E.real(o.rd) };
+      case 493: return { b: E.uint(o.stage) }; case 494: return { a: o.stages.map(s0 => Buffer.concat([E.real(s0.limit), E.bits(s0.values), E.real(s0.db)])) };
+      case 495: return { a: o.stages.map((_, i) => E.str(o.stageNames[i] || '')) }; case 496: return { a: o.targets.map(encSub) };
+      case 117: return { b: E.enum(o.units) }; case 88: return { b: E.uint(o.prio) }; case 69: return { b: E.real(o.min) }; case 65: return { b: E.real(o.max) };
+    } break;
+    case 'TMR': switch (pid) {
+      case 85: return { b: E.uint(o.state === 1 ? Math.max(0, o.exp - Date.now()) : 0) }; case 398: return { b: E.enum(o.state) }; case 397: return { b: E.bool(o.state === 1) };
+      case 189: return { b: dtEnc(o.upd) }; case 395: return { b: E.enum(o.last) }; case 270: return { b: dtEnc(o.state === 1 ? o.exp : null) };
+      case 394: return { b: E.uint(o.initial) }; case 393: return { b: E.uint(o.dflt) }; case 69: return { b: E.uint(o.min) }; case 65: return { b: E.uint(o.max) }; case 106: return { b: E.uint(o.res) };
+      case 396: return { a: o.scv.map(v => v === null ? Buffer.from([0x08]) : encGlue(dev, o.targets[0], v)) };      // no-value = [0] NULL
+      case 54: return { a: o.targets.map(k => encKeyRef(k)) }; case 88: return { b: E.uint(o.prio) };
+    } break;
+    case 'AVG': { const st = avgStats(o); switch (pid) {
+      case 136: return { b: E.real(st.min) }; case 125: return { b: E.real(st.avg) }; case 135: return { b: E.real(st.max) }; case 151: return { b: E.real(st.vari) };
+      case 150: return { b: dtEnc(o.minTs) }; case 149: return { b: dtEnc(o.maxTs) }; case 124: return { b: E.uint(o.attempted) }; case 146: return { b: E.uint(st.valid) };
+      case 78: return { b: encKeyRef(o.src) }; case 147: return { b: E.uint(o.win) }; case 148: return { b: E.uint(o.n) };
+    } break; }
+    case 'PC': switch (pid) {
+      case 85: return { b: E.real(o.value) }; case 117: return { b: E.enum(o.units) }; case 188: return { b: E.real(o.scale) }; case 176: return { b: E.real(o.adjust) };
+      case 177: return { b: E.uint(o.count) }; case 189: return { b: dtEnc(o.upd) }; case 179: return { b: dtEnc(o.cct) }; case 178: return { b: E.uint(o.cbc) };
+      case 181: { const r = keyRef(o.input) || { type: 23, inst: 4194303 }; return { b: Buffer.concat([E.objId(r.type, r.inst, 0), E.enum(85, 1)]) }; }
+      case 22: return { b: E.real(o.covInc) }; case 180: return { b: E.uint(o.covPeriod) };
+    } break;
+    case 'LC': switch (pid) {
+      case 85: return { b: E.enum(o.state) }; case 218: return { b: shedEnc(o.req) }; case 142: return { b: dtEnc(o.start) }; case 219: return { b: E.uint(o.dur) };
+      case 213: return { b: E.uint(o.duty) }; case 133: return { b: E.bool(o.enable) }; case 214: return { b: shedEnc(o.state === 0 ? shedDefault(o.req.type) : o.req) }; case 212: return { b: shedEnc(o.actual) };
+      case 221: return { a: o.levels.map(x => E.uint(x)) }; case 220: return { a: o.levels.map((_, i) => E.str(o.levelDesc[i] || '')) }; case 215: return { b: E.real(o.baseline) }; case 222: return { b: E.str(o.stateDesc || SHED[o.state]) };
+    } break;
+    case 'CMD': switch (pid) {
+      case 85: return { b: E.uint(o.value) }; case 47: return { b: E.bool(o.inProcess) }; case 9: return { b: E.bool(o.allOk) };
+      case 2: return { a: o.actions.map(a0 => Buffer.concat([E.open(0), ...a0.cmds.map(c0 => encActionCmd(dev, c0)), E.close(0)])) };
+      case 3: return { a: o.actions.map(a0 => E.str(a0.text || '')) };
+    } break;
+    case 'PRG': switch (pid) {
+      case 92: return { b: E.enum(o.state) }; case 90: return { b: E.enum(o.change) }; case 100: return { b: E.enum(o.reason) }; case 29: return { b: E.str(o.haltText) };
+      case 91: return { b: E.str(o.location) }; case 48: return { b: E.str(o.instanceOf) };
+    } break;
+    case 'GRP': switch (pid) {
+      case 53: return { b: Buffer.concat(o.members.map(m => Buffer.concat([E.objId(...objIdOf(m.object), 0), E.open(1), ...m.props.map(p => E.enum(p, 0)), E.close(1)]))) };
+      case 85: return { b: Buffer.concat(o.members.map(m => {                     // a list of ReadAccessResult, as in ReadPropertyMultiple
+        const g = glueObj(dev, m.object), parts = [E.objId(...objIdOf(m.object), 0), E.open(1)];
+        for (const p of m.props) {
+          parts.push(E.enum(p, 2));
+          try { if (!g || g.d !== dev) throw new B.Err('error', 1, 31); parts.push(E.open(4), propRead(dev, g.o, p), E.close(4)); }
+          catch (e) { if (!(e instanceof B.Err) || e.kind !== 'error') throw e; parts.push(E.open(5), E.enum(e.a), E.enum(e.b), E.close(5)); }
+        }
+        parts.push(E.close(1)); return Buffer.concat(parts);
+      })) };
+    } break;
+    case 'GG': switch (pid) {
+      case 345: return { a: o.members.map(m => encKeyRef(m.object, m.prop)) }; case 346: return { a: o.members.map((_, i) => E.str(o.names[i] || '')) };
+      case 85: return { a: o.members.map(m => {                                   // BACnetPropertyAccessResult
+        const r = keyRef(m.object) || { type: 0, inst: 4194303 }, g = glueObj(dev, m.object);
+        const head = [E.objId(r.type, r.inst, 0), E.enum(m.prop, 1), r.dev !== undefined ? E.objId(8, r.dev, 3) : Buffer.alloc(0)];
+        try { if (!g) throw new B.Err('error', 1, 31); return Buffer.concat([...head, E.open(4), propRead(g.d, g.o, m.prop), E.close(4)]); }
+        catch (e) { if (!(e instanceof B.Err) || e.kind !== 'error') throw e; return Buffer.concat([...head, E.open(5), E.enum(e.a), E.enum(e.b), E.close(5)]); }
+      }) };
+      case 347: return { b: E.bits(ggFlags(dev, o)) }; case 118: return { b: E.uint(o.upd) }; case 348: return { b: E.uint(o.reqUpd) };
+    } break;
+  }
+  throw bad();
+}
+const objIdOf = k => { const r = keyRef(k) || { type: 0, inst: 4194303 }; return [r.type, r.inst]; };
+function encGlue(dev, k, v) {                               // a value encoded for the kind of object it is written to
+  const g = glueObj(dev, k), o = g && g.o;
+  if (typeof v === 'boolean') return E.bool(v);
+  if (o && isBin(o.t)) return E.enum(Number(v) ? 1 : 0);
+  if (o && isMs(o.t)) return E.uint(Math.max(1, Math.round(Number(v))));
+  if (o && VK[o.t]) { const x = glueVal(o, v); return x === undefined || x === null ? E.null() : encV(o, x); }
+  return typeof v === 'string' ? E.str(v) : E.real(Number(v));
+}
+function encActionCmd(dev, c) {                             // BACnetActionCommand
+  const r = keyRef(c.object) || { type: 0, inst: 4194303 };
+  return Buffer.concat([r.dev !== undefined ? E.objId(8, r.dev, 0) : Buffer.alloc(0), E.objId(r.type, r.inst, 1), E.enum(c.prop || 85, 2), E.open(4),
+    c.value === null ? E.null() : c.prop === 81 ? E.bool(!!c.value) : encGlue(dev, c.object, c.value), E.close(4), c.prio ? E.uint(c.prio, 5) : Buffer.alloc(0),
+    c.delay ? E.uint(c.delay, 6) : Buffer.alloc(0), E.bool(!!c.quit, 7), E.bool(c.ok !== false, 8)]);
+}
+function avgStats(o) {
+  const v = o.samples.filter(x => x !== null), n = v.length;
+  if (!n) return { min: Infinity, max: -Infinity, avg: NaN, vari: NaN, valid: 0 };
+  const avg = v.reduce((a0, b0) => a0 + b0, 0) / n;
+  return { min: Math.min(...v), max: Math.max(...v), avg, vari: v.reduce((a0, b0) => a0 + (b0 - avg) * (b0 - avg), 0) / n, valid: n };
+}
+function ggFlags(dev, o) {
+  const f = [false, false, false, !!o.oos];
+  for (const m of o.members) { const g = glueObj(dev, m.object); if (!g) { f[1] = true; continue; } flagsOf(g.o).forEach((x, i) => { if (x) f[i] = true; }); }
+  return f;
+}
+function tmrGo(dev, o, to, tr, ms) {                        // timer state change, with its State_Change_Values written to the targets
+  const now = Date.now();
+  if (to === 1) { o.initial = ms; o.exp = now + ms; }
+  o.state = to; o.last = tr; o.upd = now; S.dirty = true;
+  const v = o.scv[tr - 1];
+  if (v !== null && v !== undefined) for (const k of o.targets) cmdWrite(dev, k, v, o.prio);
+  log('SYS', 'Timer', key(o), '', TMR_TR[tr - 1] + (to === 1 ? ', ' + Math.round(ms / 1000) + ' s' : '') + (v !== null && v !== undefined && o.targets.length ? ' -> ' + o.targets.join(', ') + ' = ' + v : ''));
+}
+function tmrStart(dev, o, ms) {
+  if (!(ms >= o.min && ms <= o.max)) throw new B.Err('error', 2, 37);
+  tmrGo(dev, o, 1, o.state === 0 ? 1 : o.state === 1 ? 3 : 7, ms);
+}
+function sgStage(o) {                                       // highest stage whose limit is reached; a stage is left only below limit - deadband
+  const pv = pvOf(o); let st = 0;
+  for (let i = 0; i < o.stages.length; i++) {
+    const s0 = o.stages[i];
+    if (pv >= s0.limit || (o.stage === i + 1 && pv > s0.limit - s0.db) || (o.stage > i + 1 && pv > s0.limit - s0.db)) st = i + 1;
+  }
+  return st;
+}
+function sgApply(dev, o) {
+  const vals = o.stage ? o.stages[o.stage - 1].values : [];
+  o.targets.forEach((k, j) => { cmdWrite(dev, k, vals[j] ? 1 : 0, o.prio); });
+}
+function cmdRun(dev, o, n) {                                // start action list n; commands run in order, waiting for each post-delay
+  o.value = n; o.allOk = true; S.dirty = true;
+  if (n === 0 || !o.actions[n - 1]) { o.inProcess = false; return; }
+  o.actions[n - 1].cmds.forEach(c => { c.ok = true; });
+  o.inProcess = true; o._run = { n, i: 0, at: 0 };
+  log('SYS', 'Command', key(o), '', 'action ' + n + (o.actions[n - 1].text ? ' "' + o.actions[n - 1].text + '"' : '') + ' started');
+  cmdStep(dev, o, Date.now());
+}
+function cmdStep(dev, o, now) {
+  const r = o._run; if (!r) return;
+  const list = o.actions[r.n - 1] ? o.actions[r.n - 1].cmds : [];
+  while (r.i < list.length && now >= r.at) {
+    const c = list[r.i++];
+    let ok;
+    if ((c.prop || 85) === 85) ok = cmdWrite(dev, c.object, c.value, c.prio || 16);
+    else if (c.prop === 81) { const g = glueObj(dev, c.object); ok = !!g; if (g) { g.o.oos = !!c.value; afterChange(g.d, g.o); } }
+    else ok = false;
+    c.ok = ok; if (!ok) o.allOk = false;
+    if (!ok && c.quit) { r.i = list.length; break; }
+    if (c.delay) r.at = now + c.delay * 1000;
+  }
+  if (r.i >= list.length && now >= r.at) { o.inProcess = false; o._run = null; S.dirty = true; log('SYS', 'Command', key(o), '', 'action ' + r.n + ' done' + (o.allOk ? '' : ' - some writes failed')); }
+}
+function lcTick(dev, o, now) {
+  const was = o.state;
+  if (!o.enable || isShedDefault(o.req)) o.state = 0;
+  else if (o.start && now < o.start) o.state = 1;
+  else {
+    const from = o.start || o._reqAt || now;
+    if (o.dur > 0 && now >= from + o.dur * 60000) { o.req = shedDefault(o.req.type); o.start = null; o.state = 0; log('SYS', 'Load control', key(o), '', 'shed duration over: inactive'); }
+    else o.state = o.nonCompliant ? 3 : 2;
+  }
+  o.actual = o.state === 2 ? Object.assign({}, o.req) : shedDefault(o.req.type);
+  if (o.target) {                                           // simulator extension: hold the target at the shed limit while compliant
+    const lim = o.state === 2 ? (o.req.type === 0 ? o.baseline * o.req.v / 100 : o.req.type === 2 ? o.baseline - o.req.v : o.baseline * (1 - (o.levels.indexOf(o.req.v) + 1) / (o.levels.length + 1))) : null;
+    cmdWrite(dev, o.target, lim === null ? null : Math.round(lim * 100) / 100, o.prio);
+  }
+  if (was !== o.state) { S.dirty = true; afterChange(dev, o); log('SYS', 'Load control', key(o), '', SHED[was] + ' -> ' + SHED[o.state] + (o.state === 2 ? ' (' + shedText(o.req) + ')' : '')); }
+}
+function hvTick(dev, o, now) {
+  switch (o.t) {
+    case 'SG': { const st = sgStage(o); if (st !== o.stage || o._force) { o._force = false; const was = o.stage; o.stage = st; sgApply(dev, o); S.dirty = true; afterChange(dev, o); if (was !== st) log('SYS', 'Staging', key(o), '', 'stage ' + was + ' -> ' + st); } break; }
+    case 'TMR': { if (o.state === 1 && now >= o.exp) tmrGo(dev, o, 2, 4); const rem = o.state === 1 ? Math.max(0, Math.ceil((o.exp - now) / 1000) * 1000) : 0; if (rem !== o.value) { o.value = rem; afterChange(dev, o); } break; }
+    case 'AVG': {
+      const per = Math.max(1, o.win / Math.max(1, o.n)) * 1000;
+      if (o._next === undefined || now >= o._next) {
+        o._next = now + per; o.attempted++;
+        const v = glueRead(dev, o.src); o.samples.push(v === undefined ? null : v); while (o.samples.length > o.n) o.samples.shift();
+        const st = avgStats(o);
+        if (v !== undefined) { if (v <= st.min) o.minTs = now; if (v >= st.max) o.maxTs = now; }
+      }
+      break;
+    }
+    case 'PC': {
+      const g = glueObj(dev, o.input); o.fault = !g;
+      if (g && !o.oos) {
+        const v = pvOf(g.o), x = typeof v === 'number' ? v : 0;
+        if (o._last === undefined) o._last = x;
+        let dp = 0;
+        if (isBin(g.o.t)) dp = (o._last === 0 && x === 1) ? 1 : 0;                         // a binary input counts rising edges
+        else if (g.o.t === 'ACC') dp = x >= o._last ? x - o._last : x + g.o.max + 1 - o._last; // the accumulator wraps at Max_Pres_Value
+        else dp = Math.max(0, x - o._last);
+        o._last = x;
+        if (dp > 0) { o.count += dp; o.value = Math.round((o.value + dp * o.scale) * 1e6) / 1e6; o.upd = now; S.dirty = true; afterChange(dev, o); }
+      }
+      break;
+    }
+    case 'LC': lcTick(dev, o, now); o.value = o.state; break;
+    case 'CMD': cmdStep(dev, o, now); break;
+    case 'PRG': {
+      if (o._pend && now >= o._pend.at) { o.state = o._pend.to; o._pend = null; S.dirty = true; afterChange(dev, o); }
+      if (o.runTarget) cmdWrite(dev, o.runTarget, o.state === 2 ? 1 : 0, o.prio);
+      break;
+    }
+  }
+}
+function hvWrite(dev, o, pid, idx, vals, sp, prio) {
+  const bad = c => new B.Err('error', 2, c), v = vals[0];
+  const need = t => { if (!v || v.t !== t || vals.length !== 1) throw bad(9); return v.v; };
+  if (pid === 81 && o.t !== 'AVG' && o.t !== 'CMD' && o.t !== 'GRP') { o.oos = need('boolean'); return; }
+  switch (o.t) {
+    case 'SG':
+      if (pid === 85 || pid === 87) { const p = pid === 87 ? idx : prio === undefined ? 16 : prio; if (!(p >= 1 && p <= 16)) throw bad(pid === 87 ? 42 : 37); if (v && v.t === 'null') o.pa[p - 1] = null; else { const x = need('real'); if (x < o.min || x > o.max) throw bad(37); o.pa[p - 1] = x; } return; }
+      if (pid === 104) { const x = need('real'); if (x < o.min || x > o.max) throw bad(37); o.rd = x; return; }
+      if (pid === 88) { const x = need('unsigned'); if (x < 1 || x > 16) throw bad(37); sgApplyNull(dev, o); o.prio = x; o._force = true; return; }
+      if (pid === 496) { if (idx !== undefined) throw bad(40); sgApplyNull(dev, o); o.targets = sp; o._force = true; return; }
+      if (pid === 495) { if (vals.some(x => x.t !== 'string')) throw bad(9); if (idx === undefined) o.stageNames = vals.map(x => x.v); else { if (idx < 1 || idx > o.stages.length) throw bad(42); o.stageNames[idx - 1] = v.v; } return; }
+      break;
+    case 'TMR':
+      if (pid === 85) { const x = need('unsigned'); if (x === 0) { if (o.state === 1) tmrGo(dev, o, 2, 5); return; } tmrStart(dev, o, x); return; }
+      if (pid === 397) { const x = need('boolean'); if (x && o.state !== 1) tmrStart(dev, o, o.dflt); else if (!x && o.state !== 0) tmrGo(dev, o, 0, o.state === 1 ? 2 : 6); return; }
+      if (pid === 393) { const x = need('unsigned'); if (x < o.min || x > o.max) throw bad(37); o.dflt = x; return; }
+      if (pid === 88) { const x = need('unsigned'); if (x < 1 || x > 16) throw bad(37); o.prio = x; return; }
+      if (pid === 54) { if (idx !== undefined) throw bad(40); o.targets = sp.map(refKey); return; }
+      break;
+    case 'AVG':
+      if (pid === 124) { if (need('unsigned') !== 0) throw bad(37); o.samples = []; o.attempted = 0; o.minTs = o.maxTs = null; o._next = undefined; return; }
+      if (pid === 147 || pid === 148) { const x = need('unsigned'); if (x < 1 || (pid === 148 && x > 1000)) throw bad(37); if (pid === 147) o.win = x; else o.n = x; o.samples = []; o.attempted = 0; o._next = undefined; return; }
+      if (pid === 78) { if (!sp || sp.length !== 1 || sp[0].pid !== 85) throw bad(37); o.src = refKey(sp[0]); o.samples = []; o.attempted = 0; o._next = undefined; return; }
+      break;
+    case 'PC':
+      if (pid === 176) { const x = need('real'); o.cbc = o.count; o.cct = Date.now(); o.adjust = x; o.value = Math.round((o.value + x) * 1e6) / 1e6; return; }
+      if (pid === 85) { if (!o.oos) throw bad(40); o.value = need('real'); return; }
+      if (pid === 188) { o.scale = need('real'); return; }
+      if (pid === 22) { const x = need('real'); if (x < 0) throw bad(37); o.covInc = x; return; }
+      if (pid === 180) { o.covPeriod = need('unsigned'); return; }
+      break;
+    case 'LC':
+      if (pid === 218) { if (!sp) throw bad(9); if ((sp.type === 0 && sp.v > 100) || (sp.type === 1 && !o.levels.includes(sp.v) && sp.v !== 0)) throw bad(37); o.req = sp; o._reqAt = Date.now(); return; }
+      if (pid === 142) { if (vals.length !== 2 || vals[0].t !== 'date' || vals[1].t !== 'time') throw bad(9); const d0 = vals[0].v, t0 = vals[1].v;
+        o.start = d0[0] === 255 ? null : new Date(1900 + d0[0], d0[1] - 1, d0[2], t0[0] === 255 ? 0 : t0[0], t0[1] === 255 ? 0 : t0[1], t0[2] === 255 ? 0 : t0[2]).getTime(); return; }
+      if (pid === 219) { o.dur = need('unsigned'); return; } if (pid === 213) { o.duty = need('unsigned'); return; }
+      if (pid === 133) { o.enable = need('boolean'); return; } if (pid === 215) { o.baseline = need('real'); return; }
+      break;
+    case 'CMD':
+      if (pid === 85) { const x = need('unsigned'); if (o.inProcess) throw new B.Err('error', 2, 82); if (x > o.actions.length) throw bad(37); cmdRun(dev, o, x); return; }
+      break;
+    case 'PRG':
+      if (pid === 90) { const x = need('enumerated'); if (x > 5) throw bad(37); prgChange(dev, o, x); return; }
+      break;
+    case 'GG':
+      if (pid === 345) { if (idx !== undefined) throw bad(40); o.members = sp.map(r => ({ object: refKey(r), prop: r.pid })); o.names = o.names.slice(0, o.members.length); return; }
+      if (pid === 346) { if (vals.some(x => x.t !== 'string')) throw bad(9); if (idx === undefined) { if (vals.length !== o.members.length) throw bad(37); o.names = vals.map(x => x.v); } else { if (idx < 1 || idx > o.members.length) throw bad(42); o.names[idx - 1] = v.v; } return; }
+      if (pid === 348) { o.reqUpd = need('unsigned'); return; }
+      break;
+  }
+  throw bad(40);
+}
+const sgApplyNull = (dev, o) => o.targets.forEach(k => cmdWrite(dev, k, null, o.prio));    // release the old targets / priority
+function prgChange(dev, o, x) {
+  const now = Date.now(), st = o.state;
+  const go = (to, via) => { if (via !== undefined) { o.state = via; o._pend = { to, at: now + 1000 }; } else { o.state = to; o._pend = null; } };
+  switch (x) {
+    case 0: break;
+    case 1: if (st !== 0 && st !== 4) throw new B.Err('error', 2, 37); go(0, 1); break;          // load
+    case 2: if (st === 2) break; if (st === 1 || st === 5) throw new B.Err('error', 2, 37); go(2); o.reason = 0; o.haltText = ''; break;   // run
+    case 3: if (st !== 2 && st !== 3) throw new B.Err('error', 2, 37); go(4); o.reason = 0; o.haltText = 'halted by request'; break;    // halt
+    case 4: go(2, 1); o.reason = 0; o.haltText = ''; break;                                     // restart
+    case 5: go(0, 5); break;                                                                    // unload
+  }
+  o.change = 0; S.dirty = true;
+  log('SYS', 'Program', key(o), '', PRG_CHANGE[x] + ': ' + PRG_STATE[st] + ' -> ' + PRG_STATE[o._pend ? o._pend.to : o.state]);
+}
+function parseShedLevel(r) {                                // BACnetShedLevel inside [3]
+  const t = r.tag(); if (!t.ctx || t.num > 2) throw new B.Err('error', 2, 9);
+  const v = t.num === 2 ? r.raw(4).readFloatBE(0) : r.uint(t.len); const c = r.tag(); if (!(c.ctx && c.close && c.num === 3)) throw new B.Err('reject', 4);
+  return { type: t.num, v: t.num === 2 ? Math.round(v * 1e6) / 1e6 : v };
+}
+function hvJson(dev, o) {
+  const f = { name: o.name, desc: o.desc };
+  switch (o.t) {
+    case 'SG': Object.assign(f, { presentValue: pvOf(o), presentStage: o.stage, stageName: o.stage ? o.stageNames[o.stage - 1] || '' : 'off', relinquishDefault: o.rd, priorityArray: o.pa,
+      stages: o.stages.map((s0, i) => ({ name: o.stageNames[i] || '', limit: s0.limit, deadband: s0.db, values: s0.values.map(b0 => (b0 ? '1' : '0')).join('') })),
+      targets: o.targets, priority: o.prio, units: o.units, min: o.min, max: o.max, oos: o.oos, fault: o.fault }); break;
+    case 'TMR': { const sc = {}; TMR_TR.forEach((n, i) => { sc[n] = o.scv[i]; });
+      Object.assign(f, { state: ['idle', 'running', 'expired'][o.state], remaining: o.state === 1 ? Math.round(Math.max(0, o.exp - Date.now()) / 1000) : 0, defaultTimeout: o.dflt / 1000, initialTimeout: o.initial / 1000,
+        expires: dtText(o.state === 1 ? o.exp : null), lastTransition: o.last ? TMR_TR[o.last - 1] : 'none', targets: o.targets, stateChangeValues: sc, priority: o.prio, minimum: o.min / 1000, maximum: o.max / 1000, oos: o.oos, fault: o.fault }); break; }
+    case 'AVG': { const st = avgStats(o); Object.assign(f, { source: o.src, windowInterval: o.win, windowSamples: o.n, minimum: st.valid ? st.min : null, average: st.valid ? Math.round(st.avg * 1000) / 1000 : null, maximum: st.valid ? st.max : null,
+      variance: st.valid ? Math.round(st.vari * 1000) / 1000 : null, validSamples: st.valid, attemptedSamples: o.attempted, minimumAt: dtText(o.minTs), maximumAt: dtText(o.maxTs) }); break; }
+    case 'PC': Object.assign(f, { presentValue: o.value, count: o.count, input: o.input, scaleFactor: o.scale, units: o.units, adjustValue: o.adjust, countBeforeChange: o.cbc, countChangeTime: dtText(o.cct), updateTime: dtText(o.upd), covInc: o.covInc, covPeriod: o.covPeriod, oos: o.oos, fault: o.fault }); break;
+    case 'LC': { const sl = l => ({ [['percent', 'level', 'amount'][l.type]]: l.v });
+      Object.assign(f, { state: SHED[o.state], requestedShedLevel: sl(o.req), actualShedLevel: sl(o.actual), startTime: dtText(o.start), shedDuration: o.dur, dutyWindow: o.duty, enable: o.enable,
+        shedLevels: o.levels, shedLevelDescriptions: o.levelDesc, fullDutyBaseline: o.baseline, stateDescription: o.stateDesc, target: o.target, priority: o.prio, nonCompliant: o.nonCompliant }); break; }
+    case 'CMD': Object.assign(f, { presentValue: o.value, inProcess: o.inProcess, allWritesSuccessful: o.allOk,
+      actions: o.actions.map(a0 => ({ text: a0.text || '', commands: a0.cmds.map(c0 => Object.assign({ object: c0.object, value: c0.value }, c0.prop && c0.prop !== 85 ? { property: c0.prop } : {}, c0.prio ? { priority: c0.prio } : {}, c0.delay ? { postDelay: c0.delay } : {}, c0.quit ? { quitOnFailure: true } : {}, c0.ok === false ? { writeSuccessful: false } : {})) })) }); break;
+    case 'PRG': Object.assign(f, { state: PRG_STATE[o.state], reasonForHalt: ['normal', 'load-failed', 'internal', 'program', 'other'][o.reason] || o.reason, descriptionOfHalt: o.haltText, location: o.location, instanceOf: o.instanceOf, runTarget: o.runTarget, priority: o.prio, oos: o.oos, fault: o.fault }); break;
+    case 'GRP': Object.assign(f, { members: o.members.map(m => ({ object: m.object, properties: m.props.map(p => B.PN[p] || p) })),
+      values: o.members.map(m => { const g = glueObj(dev, m.object); const r0 = {}; for (const p of m.props) { try { r0[B.PN[p] || p] = g && g.d === dev ? jsonProp(dev, g.o, p) : 'unknown-object'; } catch (e) { r0[B.PN[p] || p] = 'error'; } } return { object: m.object, values: r0 }; }) }); break;
+    case 'GG': Object.assign(f, { members: o.members.map((m, i) => ({ object: m.object, property: B.PN[m.prop] || m.prop, name: o.names[i] || '', value: (() => { const g = glueObj(dev, m.object); try { return g ? jsonProp(g.d, g.o, m.prop) : 'unknown-object'; } catch (e) { return 'error'; } })() })),
+      memberStatusFlags: ['in-alarm', 'fault', 'overridden', 'out-of-service'].filter((_, i) => ggFlags(dev, o)[i]), requestedUpdateInterval: o.reqUpd, oos: o.oos, fault: o.fault }); break;
+  }
+  const settable = { SG: ['value', 'release', 'relinquishDefault', 'command', 'stages', 'targets', 'priority', 'units', 'min', 'max'], TMR: ['start', 'stop', 'expire', 'defaultTimeout', 'targets', 'stateChangeValues', 'priority', 'minimum', 'maximum'],
+    AVG: ['source', 'windowInterval', 'windowSamples', 'reset'], PC: ['input', 'scaleFactor', 'units', 'adjust', 'covInc', 'covPeriod', 'value'], LC: ['requestedShedLevel', 'startTime', 'shedDuration', 'dutyWindow', 'enable', 'shedLevels', 'shedLevelDescriptions', 'fullDutyBaseline', 'stateDescription', 'target', 'priority', 'nonCompliant'],
+    CMD: ['actions', 'run'], PRG: ['programChange', 'location', 'instanceOf', 'runTarget', 'priority'], GRP: ['members'], GG: ['members', 'requestedUpdateInterval'] }[o.t];
+  return { object: key(o), type: XN[o.t], fields: f, settable: ['name', 'desc'].concat(settable, ['SG', 'TMR', 'PC', 'LC', 'PRG', 'GG'].includes(o.t) ? ['oos', 'fault'] : []) };
+}
+function jsonProp(dev, o, p) {                              // a member's property for the API: present values as numbers/text, the rest as stored
+  if (p === 85) { const v = pvOf(o); return VK[o.t] ? vText(o, v) : v; } if (p === 77) return o.name; if (p === 28) return o.desc || ''; if (p === 117) return o.units;
+  if (p === 111) return ['in-alarm', 'fault', 'overridden', 'out-of-service'].filter((_, i) => flagsOf(o)[i]); if (p === 36) return STATE_NAME[o.ev ? o.ev.state : 0];
+  propRead(dev, o, p); return '(read over BACnet)';
+}
+function hvApply(dev, o, b) {
+  const num = (v, n) => { const x = Number(v); if (v === '' || v === null || typeof v === 'boolean' || !isFinite(x)) throw new Error(n + ' must be a number'); return x; };
+  const int = (v, n, lo, hi) => { const x = num(v, n); if (!Number.isInteger(x) || x < lo || x > hi) throw new Error(n + ' must be a whole number ' + lo + '-' + hi); return x; };
+  const arr = (v, n) => { if (!Array.isArray(v)) throw new Error(n + ' must be a list'); return v; };
+  for (const k of Object.keys(b)) {
+    const v = b[k];
+    if (k === 'name') { o.name = String(v); continue; } if (k === 'desc') { o.desc = String(v); continue; }
+    if ((k === 'oos' || k === 'fault') && o.oos !== undefined) { o[k] = !!v; continue; }
+    switch (o.t + '.' + k) {
+      case 'SG.value': o.pa[7] = num(v, 'value'); continue; case 'SG.release': if (v) o.pa[7] = null; continue; case 'SG.relinquishDefault': o.rd = num(v, k); continue;
+      case 'SG.command': for (const c of [].concat(v)) { const p = int(c.priority, 'priority', 1, 16); o.pa[p - 1] = c.value === null || c.value === undefined ? null : num(c.value, 'value'); } continue;
+      case 'SG.stages': { const st = arr(v, k).map((s0, i) => { const vals = Array.isArray(s0.values) ? s0.values.map(Boolean) : /^[01]+$/.test(String(s0.values)) ? [...String(s0.values)].map(c => c === '1') : null;
+        if (!vals) throw new Error('stage ' + (i + 1) + ': values is "101" (one digit per target) or [true,false,true]'); return { limit: num(s0.limit, 'stage limit'), db: s0.deadband === undefined ? 0 : num(s0.deadband, 'deadband'), values: vals }; });
+        if (!st.length) throw new Error('give at least one stage'); for (let i = 1; i < st.length; i++) if (st[i].limit <= st[i - 1].limit) throw new Error('stage limits must go up');
+        o.stages = st; o.stageNames = st.map((s0, i) => (v[i].name !== undefined ? String(v[i].name) : o.stageNames[i] || 'Stage ' + (i + 1))); o.stage = 0; o._force = true; continue; }
+      case 'SG.targets': sgApplyNull(dev, o); o.targets = glueCheck(dev, arr(v, k), 'target'); o._force = true; continue;
+      case 'SG.priority': sgApplyNull(dev, o); o.prio = int(v, k, 1, 16); o._force = true; continue;
+      case 'SG.units': o.units = int(v, k, 0, 65535); continue; case 'SG.min': o.min = num(v, k); continue; case 'SG.max': o.max = num(v, k); continue;
+      case 'TMR.start': tmrStart(dev, o, v === true ? o.dflt : Math.round(num(v, 'start (seconds)') * 1000)); continue;
+      case 'TMR.stop': if (v && o.state !== 0) tmrGo(dev, o, 0, o.state === 1 ? 2 : 6); continue;
+      case 'TMR.expire': if (v && o.state === 1) tmrGo(dev, o, 2, 5); continue;
+      case 'TMR.defaultTimeout': o.dflt = Math.round(num(v, k) * 1000); continue; case 'TMR.minimum': o.min = Math.round(num(v, k) * 1000); continue; case 'TMR.maximum': o.max = Math.round(num(v, k) * 1000); continue;
+      case 'TMR.targets': o.targets = glueCheck(dev, arr(v, k), 'target'); continue; case 'TMR.priority': o.prio = int(v, k, 1, 16); continue;
+      case 'TMR.stateChangeValues': for (const n of Object.keys(v)) { const i = TMR_TR.indexOf(n); if (i < 0) throw new Error('stateChangeValues keys are ' + TMR_TR.join(', ')); o.scv[i] = v[n] === undefined ? null : v[n]; } continue;
+      case 'AVG.source': if (v && !glueObj(dev, v)) throw new Error('source ' + v + ' does not exist'); o.src = String(v); o.samples = []; o.attempted = 0; o._next = undefined; continue;
+      case 'AVG.windowInterval': o.win = int(v, k, 1, 31536000); o.samples = []; o.attempted = 0; o._next = undefined; continue;
+      case 'AVG.windowSamples': o.n = int(v, k, 1, 1000); o.samples = []; o.attempted = 0; o._next = undefined; continue;
+      case 'AVG.reset': if (v) { o.samples = []; o.attempted = 0; o.minTs = o.maxTs = null; o._next = undefined; } continue;
+      case 'PC.input': if (v && !glueObj(dev, v)) throw new Error('input ' + v + ' does not exist'); o.input = String(v); o._last = undefined; continue;
+      case 'PC.scaleFactor': o.scale = num(v, k); continue; case 'PC.units': o.units = int(v, k, 0, 65535); continue; case 'PC.covInc': o.covInc = num(v, k); continue; case 'PC.covPeriod': o.covPeriod = int(v, k, 0, 86400); continue;
+      case 'PC.adjust': { const x = num(v, k); o.cbc = o.count; o.cct = Date.now(); o.adjust = x; o.value = Math.round((o.value + x) * 1e6) / 1e6; continue; }
+      case 'PC.value': o.value = num(v, k); continue;
+      case 'LC.requestedShedLevel': { const t = ['percent', 'level', 'amount'].findIndex(n => v && v[n] !== undefined); if (t < 0) throw new Error('requestedShedLevel is {"percent": 80}, {"level": 2} or {"amount": 25.5}');
+        const x = t === 2 ? num(v.amount, 'amount') : int(v[['percent', 'level'][t]], ['percent', 'level'][t], 0, t === 0 ? 100 : 4294967295); o.req = { type: t, v: x }; o._reqAt = Date.now(); continue; }
+      case 'LC.startTime': o.start = dtParse(v, k); continue; case 'LC.shedDuration': o.dur = int(v, k, 0, 525600); continue; case 'LC.dutyWindow': o.duty = int(v, k, 0, 1440); continue;
+      case 'LC.enable': o.enable = !!v; continue; case 'LC.shedLevels': o.levels = arr(v, k).map(x => int(x, 'shed level', 0, 4294967295)); continue;
+      case 'LC.shedLevelDescriptions': o.levelDesc = arr(v, k).map(String); continue; case 'LC.fullDutyBaseline': o.baseline = num(v, k); continue; case 'LC.stateDescription': o.stateDesc = String(v); continue;
+      case 'LC.target': if (o.target) cmdWrite(dev, o.target, null, o.prio); if (v && !glueObj(dev, v)) throw new Error('target ' + v + ' does not exist'); o.target = String(v || ''); continue;
+      case 'LC.priority': if (o.target) cmdWrite(dev, o.target, null, o.prio); o.prio = int(v, k, 1, 16); continue; case 'LC.nonCompliant': o.nonCompliant = !!v; continue;
+      case 'CMD.actions': o.actions = arr(v, k).map((a0, i) => ({ text: String(a0.text || ''), cmds: arr(a0.commands || [], 'action ' + (i + 1) + ' commands').map(c => {
+        if (!glueObj(dev, c.object)) throw new Error('action ' + (i + 1) + ': object ' + c.object + ' does not exist');
+        const prop = c.property === undefined ? 85 : pidOf(c.property); if (prop !== 85 && prop !== 81) throw new Error('a command writes present-value (85) or out-of-service (81)');
+        return { object: String(c.object), prop, value: c.value === undefined ? null : c.value, prio: c.priority === undefined ? 0 : int(c.priority, 'priority', 1, 16), delay: c.postDelay === undefined ? 0 : int(c.postDelay, 'postDelay', 0, 86400), quit: !!c.quitOnFailure };
+      }) })); continue;
+      case 'CMD.run': { const x = int(v, k, 0, o.actions.length); if (o.inProcess) throw new Error('an action is still running'); cmdRun(dev, o, x); continue; }
+      case 'PRG.programChange': { const x = typeof v === 'number' ? v : PRG_CHANGE.indexOf(String(v)); if (!(x >= 0 && x <= 5)) throw new Error('programChange is one of ' + PRG_CHANGE.join(', '));
+        try { prgChange(dev, o, x); } catch (e) { throw new Error('cannot ' + PRG_CHANGE[x] + ' a program that is ' + PRG_STATE[o.state]); } continue; }
+      case 'PRG.location': o.location = String(v); continue; case 'PRG.instanceOf': o.instanceOf = String(v); continue;
+      case 'PRG.runTarget': if (o.runTarget) cmdWrite(dev, o.runTarget, null, o.prio); if (v && !glueObj(dev, v)) throw new Error('runTarget ' + v + ' does not exist'); o.runTarget = String(v || ''); continue;
+      case 'PRG.priority': if (o.runTarget) cmdWrite(dev, o.runTarget, null, o.prio); o.prio = int(v, k, 1, 16); continue;
+      case 'GRP.members': o.members = arr(v, k).map(m => { const ob = typeof m === 'string' ? m : m.object; if (!/^[A-Z]+:\d+$/.test(String(ob)) || !dev._idx[ob]) throw new Error('group member ' + ob + ' is not an object of this device');
+        const ps = (typeof m === 'string' ? [85] : m.properties || [85]).map(p => { const x = pidOf(p); if (x === undefined) throw new Error('unknown property ' + p); return x; }); return { object: String(ob), props: ps }; }); continue;
+      case 'GG.members': { const ms = arr(v, k).map(m => { const ob = typeof m === 'string' ? m : m.object; if (!keyRef(ob)) throw new Error('bad member ' + ob + ': use "AI:1" or "1002/AI:1"');
+        const p = typeof m === 'string' ? 85 : pidOf(m.property || 85); if (p === undefined) throw new Error('unknown property ' + m.property); return { object: String(ob), prop: p, name: typeof m === 'object' && m.name ? String(m.name) : '' }; });
+        o.members = ms.map(m => ({ object: m.object, prop: m.prop })); o.names = ms.map(m => m.name); continue; }
+      case 'GG.requestedUpdateInterval': o.reqUpd = int(v, k, 0, 86400); continue;
+    }
+    throw new Error('"' + k + '" cannot be set on ' + XN[o.t] + ' (settable: ' + hvJson(dev, o).settable.join(', ') + ')');
+  }
+}
+
 // ------------------------------------------------------------- device builder
 const COUNTS = { analogInputs: 'AI', analogOutputs: 'AO', analogValues: 'AV', binaryInputs: 'BI', binaryOutputs: 'BO', binaryValues: 'BV', multiStateInputs: 'MSI', multiStateOutputs: 'MSO', multiStateValues: 'MSV', trendLogs: 'TL', schedules: 'SCH' };
-const TYPEKEY = { calendar: 'CAL', eventEnrollment: 'EE', loop: 'LP', lifeSafetyPoint: 'LSP', lifeSafetyZone: 'LSZ', accumulator: 'ACC', accessDoor: 'AD', accessPoint: 'AP', notificationClass: 'NC', trendLog: 'TL', schedule: 'SCH', analogInput: 'AI', analogOutput: 'AO', analogValue: 'AV', binaryInput: 'BI', binaryOutput: 'BO', binaryValue: 'BV', multiStateInput: 'MSI', multiStateOutput: 'MSO', multiStateValue: 'MSV',
+const TYPEKEY = { calendar: 'CAL', eventEnrollment: 'EE', loop: 'LP', lifeSafetyPoint: 'LSP', lifeSafetyZone: 'LSZ', accumulator: 'ACC', accessDoor: 'AD', accessPoint: 'AP', notificationClass: 'NC', trendLog: 'TL', schedule: 'SCH', analogInput: 'AI', analogOutput: 'AO', analogValue: 'AV', binaryInput: 'BI', binaryOutput: 'BO', binaryValue: 'BV', multiStateInput: 'MSI', multiStateOutput: 'MSO', multiStateValue: 'MSV', staging: 'SG', timer: 'TMR', averaging: 'AVG', pulseConverter: 'PC', loadControl: 'LC', command: 'CMD', program: 'PRG', group: 'GRP', globalGroup: 'GG',
   bitStringValue: 'BSV', characterStringValue: 'CSV', datePatternValue: 'DPV', dateValue: 'DV', dateTimePatternValue: 'DTPV', dateTimeValue: 'DTV', integerValue: 'IV', largeAnalogValue: 'LAV',
   octetStringValue: 'OSV', positiveIntegerValue: 'PIV', timePatternValue: 'TPV', timeValue: 'TV', structuredView: 'SV', networkPort: 'NP', trendLogMultiple: 'TLM', eventLog: 'EL' };
 function mkObj(t, i, simulate) {
@@ -1732,12 +2163,30 @@ function presets(dev) {
   Pz('BI:1', { name: 'SupplyFan_Status', activeText: 'Running', inactiveText: 'Stopped', sim: { mode: 'follow', source: 'BO:1', delay: 3 } });
   Pz('BI:2', { name: 'SupplyFan_Fault', activeText: 'Fault', inactiveText: 'Normal', sim: { mode: 'static' } });
 }
+// ------------------------------------------------------------- Database_Revision (135 clause 12.11.35): goes up whenever an object is created
+// or deleted, or any Object_Name or Object_Identifier changes. Checked from a signature of the device's objects after every change, so
+// every path (API, BACnet writes, EDE import, sim page) counts once. Never goes back, even for a device deleted and created again.
+function dbSig(d) {
+  const s = d.inst + '\u0001' + d.name + '\u0001' + d.objs.map(o => key(o) + '\u0002' + o.name).join('\u0001');
+  let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  return h.toString(16) + ':' + d.objs.length;
+}
+function dbSet(d, v, why) {
+  const old = d.dbRev || 1; d.dbRev = v; S.revs[d.inst] = v; S.dirty = true;
+  if (old !== v) log('SYS', 'Database_Revision', 'DEV:' + d.inst, '', old + ' -> ' + v + ' (' + why + ')');
+}
+function dbCheck(d, why) {
+  const sig = dbSig(d);
+  if (d.dbSig === undefined) { d.dbSig = sig; S.dirty = true; return; }                     // first look (new device or older state file)
+  if (sig !== d.dbSig) { d.dbSig = sig; dbSet(d, (d.dbRev || 1) + 1, why || 'objects or names changed'); }
+}
+const dbCheckAll = why => { for (const d of S.devices) dbCheck(d, why); };
 function buildDevice(cfg) {
   const dev = cfg.objs ? cfg : {
     inst: cfg.deviceInstance, name: cfg.deviceName || 'SimDevice-' + cfg.deviceInstance, desc: cfg.description || 'BACnet simulator device',
     vendorId: cfg.vendorId === undefined ? 999 : cfg.vendorId, vendorName: cfg.vendorName || 'Node-RED BACnet Simulator',
     model: cfg.modelName || 'NR-BACSIM-1', fw: cfg.firmwareRevision || '1.0.0', appVer: cfg.applicationSoftwareVersion || '1.0.0',
-    dbRev: 1, mac: cfg.mac, objs: []
+    dbRev: cfg.databaseRevision || 1, mac: cfg.mac, objs: []
   };
   if (!Number.isInteger(dev.inst) || dev.inst < 0 || dev.inst > 4194302) throw new Error('deviceInstance must be 0..4194302');
   if (S.devices.some(d => d.inst === dev.inst)) throw new Error('duplicate deviceInstance ' + dev.inst);
@@ -1764,6 +2213,11 @@ function buildDevice(cfg) {
   ensureAlarmObjs(dev);   // two notification classes per device; alarm defaults for AI/BI (also upgrades older state files)
   devIdx(dev);
   if (!cfg.objs && cfg.structuredView) svBuild(dev, true);
+  const prev = S.revs[dev.inst] || 0;
+  if (prev >= (dev.dbRev || 1) && !(cfg.objs && cfg.dbSig && cfg.dbRev === prev)) {   // created again (EDE replace, delete + add): carry on counting
+    dev.dbRev = prev + 1; delete dev.dbSig; log('SYS', 'Database_Revision', 'DEV:' + dev.inst, '', 'device created again: revision continues at ' + dev.dbRev);
+  }
+  S.revs[dev.inst] = Math.max(prev, dev.dbRev || 1); dbCheck(dev);
   S.devices.push(dev); S.dirty = true; return dev;
 }
 function defaultConfig() {
@@ -1779,6 +2233,7 @@ function load(msg) {
   if (msg.topic === 'load') {
     try {
       const j = JSON.parse(String(msg.payload));
+      if (j.revs && typeof j.revs === 'object') S.revs = j.revs;
       for (const d of j.devices || []) buildDevice(d);
       if (j.iAmMode) S.iAmMode = j.iAmMode; if (j.cfg) Object.assign(S.cfg, j.cfg); loaded = Array.isArray(j.devices);
     } catch (e) { node.warn('state file unreadable, using defaults: ' + e.message); S.devices = []; }
@@ -1827,11 +2282,12 @@ function tick() {
     p.tries++; p.next = nowMs + 3000; const d = S.devices.find(x => x.inst === p.dev); if (d) send(d, p.buf, p.ip, p.port, (p.svc || 'ConfirmedCOVNotification') + '(retry)', 'invoke=' + p.inv);
   }
   if (S.iAmMode === 'broadcast' && S.tickN % 300 === 1) announceRouter();
+  if (S.tickN % 5 === 0) dbCheckAll();
   if (S.dirty && S.tickN % 30 === 0) save();
 }
 function save() {
   S.dirty = false;
-  out[2].push({ payload: JSON.stringify({ version: 3, iAmMode: S.iAmMode, cfg: S.cfg, devices: S.devices }, (k, v) => k[0] === '_' ? undefined : v, 1) });
+  out[2].push({ payload: JSON.stringify({ version: 3, iAmMode: S.iAmMode, cfg: S.cfg, revs: S.revs, devices: S.devices }, (k, v) => k[0] === '_' ? undefined : v, 1) });
 }
 
 
@@ -1873,7 +2329,7 @@ function mergeDevice(old, neu, opt, rep) {
   }
   for (const o of old.objs) { initAlarm(o); if (XO[o.t]) xoInit(o); if (o.t === 'TLM' || o.t === 'EL') initLog(o, old); }
   devIdx(old);
-  if (changed && !opt.dry) { old.dbRev = (old.dbRev || 1) + 1; S.subs = S.subs.filter(s => s.dev !== old.inst || old._idx[s.obj]); }
+  if (changed && !opt.dry) { S.subs = S.subs.filter(s => s.dev !== old.inst || old._idx[s.obj]); }
   return changed;
 }
 function edeImport(b) {
@@ -1912,7 +2368,7 @@ function edeImport(b) {
 }
 
 // ------------------------------------------------------------- admin API
-const summary = o => ({ ev: o.ev ? o.ev.state : undefined, ae: o.ev ? o.evEn.some(Boolean) : undefined, k: key(o), name: o.name, units: o.units, value: isLog(o.t) ? o.buf.length : VK[o.t] ? vText(o, pvOf(o)) : o.t === 'SV' ? o.subs.length : o.t === 'NP' ? o.ntype : pvOf(o), oos: !!o.oos, fault: !!o.fault, alarm: !!o.alarm, commandable: !!o.pa, sim: isLog(o.t) ? (o.en ? (o.t === 'EL' ? 'events' : o.ltype) : 'disabled') : o.t === 'SCH' ? 'schedule' : o.sim ? o.sim.mode : XO[o.t] ? 'object' : 'none', covInc: o.covInc });
+const summary = o => ({ ev: o.ev ? o.ev.state : undefined, ae: o.ev ? o.evEn.some(Boolean) : undefined, k: key(o), name: o.name, units: o.units, value: isLog(o.t) ? o.buf.length : VK[o.t] ? vText(o, pvOf(o)) : o.t === 'SV' ? o.subs.length : o.t === 'NP' ? o.ntype : o.t === 'TMR' ? ['idle', 'running', 'expired'][o.state] + (o.state === 1 ? ' ' + Math.round((o.exp - Date.now()) / 1000) + ' s' : '') : o.t === 'LC' ? SHED[o.state] : o.t === 'PRG' ? PRG_STATE[o.state] : o.t === 'SG' ? pvOf(o) + ' (stage ' + o.stage + ')' : o.t === 'AVG' ? (avgStats(o).valid ? Math.round(avgStats(o).avg * 100) / 100 : null) : o.t === 'GRP' || o.t === 'GG' ? o.members.length + ' members' : pvOf(o), oos: !!o.oos, fault: !!o.fault, alarm: !!o.alarm, commandable: !!o.pa, sim: isLog(o.t) ? (o.en ? (o.t === 'EL' ? 'events' : o.ltype) : 'disabled') : o.t === 'SCH' ? 'schedule' : o.sim ? o.sim.mode : XO[o.t] ? 'object' : 'none', covInc: o.covInc });
 // --- trend log / schedule admin helpers
 const tvJson = v => v.t === 'null' ? { type: 'null', value: null } : { type: v.t, value: v.v };
 const tmStr = tm => [tm[0], tm[1], tm[2]].map(two).join(':');
@@ -2034,7 +2490,7 @@ function api(msg) {
   let res;
   try {
     if (m === 'GET') {
-      if (cmd === 'state') res = { stats: S.stats, subs: S.subs.length, fd: { enabled: S.fd.enabled, count: S.fdt.length, max: S.fd.max }, iAmMode: S.iAmMode, port: PORT, network: S.cfg.network, localWhoIs: S.cfg.localWhoIs, devices: S.devices.map(d => ({ inst: d.inst, name: d.name, mac: d.mac, objects: d.objs.length })) };
+      if (cmd === 'state') res = { stats: S.stats, subs: S.subs.length, fd: { enabled: S.fd.enabled, count: S.fdt.length, max: S.fd.max }, iAmMode: S.iAmMode, port: PORT, network: S.cfg.network, localWhoIs: S.cfg.localWhoIs, devices: S.devices.map(d => ({ inst: d.inst, name: d.name, mac: d.mac, objects: d.objs.length, dbRev: d.dbRev || 1 })) };
       else if (cmd === 'fdt') res = S.fdt.map(e => ({ address: e.ip + ':' + e.port, ttl: e.ttl, remaining: Math.max(0, Math.round((e.expires - Date.now()) / 1000)) }));
       else if (cmd === 'alarm') { const o = dev(q.device)._idx[q.object]; if (!o || !o.ev) throw new Error('no intrinsic reporting object ' + q.object); res = alarmJson(o); }
       else if (cmd === 'nc') res = dev(q.device).objs.filter(o => o.t === 'NC').map(o => ({ instance: o.i, class: o.nc, name: o.name, description: o.desc, priority: o.prio, ackRequired: o.ack, recipients: o.rcpt.map(destJson) }));
@@ -2047,7 +2503,13 @@ function api(msg) {
       else if (cmd === 'config') res = { devices: S.devices };
       else throw new Error('unknown GET ' + cmd);
     } else {
-      if (cmd === 'device') { const d = buildDevice(b); res = { ok: true, network: S.cfg.network, mac: d.mac }; }
+      if (cmd === 'db-revision') {
+        const d = dev(b.deviceInstance), old = d.dbRev || 1;
+        const v = b.increment ? old + 1 : Number(b.value);
+        if (!Number.isInteger(v) || v < 0 || v > 4294967295) throw new Error('value must be a whole number 0-4294967295 (or send "increment": true)');
+        dbCheck(d); dbSet(d, v, 'set by hand on the web page / API'); res = { ok: true, device: d.inst, databaseRevision: v, previous: old };
+      }
+      else if (cmd === 'device') { const d = buildDevice(b); res = { ok: true, network: S.cfg.network, mac: d.mac }; }
       else if (cmd === 'device-delete') { const d = dev(b.deviceInstance); S.devices = S.devices.filter(x => x !== d); S.subs = S.subs.filter(s => s.dev !== d.inst); S.dirty = true; res = { ok: true }; }
       else if (cmd === 'device-clone') { const d = dev(b.deviceInstance); const cp = JSON.parse(JSON.stringify(d, (k, v) => k[0] === '_' ? undefined : v)); cp.inst = b.newInstance; cp.name = b.name || d.name + ' (copy)'; cp.mac = undefined; buildDevice(cp); res = { ok: true }; }
       else if (cmd === 'config') { S.devices = []; S.subs = []; (b.devices || []).forEach(buildDevice); res = { ok: true, devices: S.devices.length }; }
@@ -2064,9 +2526,9 @@ function api(msg) {
         b.instance = Number(b.instance); if (!Number.isInteger(b.instance) || b.instance < 0 || b.instance > 4194302) throw new Error('instance must be 0..4194302');
         if (d._idx[t + ':' + b.instance]) throw new Error('object exists');
         const o = t === 'TL' ? mkTL(b.instance, d) : t === 'TLM' ? mkTLM(b.instance, d) : mkObj(t, b.instance, false); Object.assign(o, b.props || {}); if (b.name) o.name = b.name; if (b.sim) o.sim = b.sim; if (b.value !== undefined) o.value = b.value;
-        d.objs.push(o); devIdx(d); d.dbRev = (d.dbRev || 1) + 1; S.dirty = true; res = { ok: true, object: key(o) };
+        d.objs.push(o); devIdx(d); S.dirty = true; res = { ok: true, object: key(o) };
       }
-      else if (cmd === 'object-delete') { const d = dev(b.deviceInstance); if (!d._idx[b.object]) throw new Error('no object ' + b.object + ' in device ' + d.inst); if (/^TL:/.test(b.object)) d.noAutoTL = true; if (/^SCH:/.test(b.object)) d.noAutoSCH = true; if (/^NP:/.test(b.object)) d.noAutoNP = true; if (b.object === 'DEV:' + d.inst || /^DEVICE:/i.test(b.object)) throw new Error('the Device object cannot be deleted'); d.objs = d.objs.filter(o => key(o) !== b.object); S.subs = S.subs.filter(s => !(s.dev === d.inst && s.obj === b.object)); devIdx(d); d.dbRev = (d.dbRev || 1) + 1; S.dirty = true; res = { ok: true }; }
+      else if (cmd === 'object-delete') { const d = dev(b.deviceInstance); if (!d._idx[b.object]) throw new Error('no object ' + b.object + ' in device ' + d.inst); if (/^TL:/.test(b.object)) d.noAutoTL = true; if (/^SCH:/.test(b.object)) d.noAutoSCH = true; if (/^NP:/.test(b.object)) d.noAutoNP = true; if (b.object === 'DEV:' + d.inst || /^DEVICE:/i.test(b.object)) throw new Error('the Device object cannot be deleted'); d.objs = d.objs.filter(o => key(o) !== b.object); S.subs = S.subs.filter(s => !(s.dev === d.inst && s.obj === b.object)); devIdx(d); S.dirty = true; res = { ok: true }; }
       else if (cmd === 'alarm-config') {
         const d = dev(b.deviceInstance), o = d._idx[b.object]; if (!o) throw new Error('unknown object ' + b.object);
         applyAlarm(o, b); S.dirty = true; evalAlarm(d, o, Date.now()); res = { ok: true, alarm: alarmJson(o) };
@@ -2095,6 +2557,7 @@ function api(msg) {
     }
     msg.payload = res; msg.statusCode = 200;
   } catch (e) { msg.payload = { error: e.message }; msg.statusCode = 400; }
+  try { dbCheckAll('changed through the web page / API'); } catch (e) { /* never break the API answer */ }
   msg.headers = { 'content-type': 'application/json' };
   out[1].push(msg);
 }
