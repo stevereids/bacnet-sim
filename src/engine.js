@@ -2483,6 +2483,40 @@ function applyTL(dev, o, b) {
 }
 const logOf = (d, k, i) => { if (!k) return objOf(d, 'TL', i); const o = d._idx[k]; if (!o || !isLog(o.t)) throw new Error('no trend log, trend log multiple or event log ' + k + ' in device ' + d.inst); return o; };
 const objOf = (d, t, i) => { const o = d._idx[t + ':' + (i === undefined ? 1 : Number(i))]; if (!o) throw new Error('no ' + t + ' object ' + (i === undefined ? 1 : i) + ' in device ' + d.inst); return o; };
+function pointConfig(d, b) {                                 // identity and presentation of AI..MSV objects (and name/description of any object)
+  const o = d._idx[b.object]; if (!o) throw new Error('unknown object ' + b.object + ' in device ' + d.inst);
+  const pt = isAn(o.t) || isBin(o.t) || isMs(o.t), num = (v, n) => { const x = Number(v); if (v === '' || v === null || typeof v === 'boolean' || !isFinite(x)) throw new Error(n + ' must be a number'); return x; };
+  const only = (f, ok, what) => { if (!ok) throw new Error(f + ' applies to ' + what + ' objects only, not ' + o.t); };
+  if (b.name !== undefined) { const n = String(b.name).trim(); if (!n) throw new Error('name cannot be empty'); if (d.objs.some(x => x !== o && x.name === n)) throw new Error('name "' + n + '" is already used by ' + key(d.objs.find(x => x !== o && x.name === n)) + ' (BACnet object names must be unique in a device)'); o.name = n; }
+  if (b.desc !== undefined) o.desc = String(b.desc);
+  if (b.units !== undefined) { only('units', isAn(o.t), 'analog'); const u = num(b.units, 'units'); if (!Number.isInteger(u) || u < 0 || u > 65535) throw new Error('units must be a BACnet engineering units number 0-65535'); o.units = u; }
+  if (b.covInc !== undefined) { only('covInc', isAn(o.t), 'analog'); const c = num(b.covInc, 'covInc'); if (c < 0) throw new Error('covInc must be >= 0'); o.covInc = c; }
+  if (b.activeText !== undefined) { only('activeText', isBin(o.t), 'binary'); o.activeText = String(b.activeText); }
+  if (b.inactiveText !== undefined) { only('inactiveText', isBin(o.t), 'binary'); o.inactiveText = String(b.inactiveText); }
+  if (b.stateText !== undefined || b.states !== undefined) {
+    only('stateText', isMs(o.t), 'multi-state');
+    let txt = b.stateText === undefined ? o.stateText : Array.isArray(b.stateText) ? b.stateText.map(String) : String(b.stateText).split(',').map(s => s.trim());
+    let n = b.states === undefined ? (b.stateText !== undefined ? txt.length : o.states) : num(b.states, 'states');
+    if (!Number.isInteger(n) || n < 1 || n > 255) throw new Error('states must be 1-255');
+    txt = (txt || []).slice(0, n); while (txt.length < n) txt.push('State ' + (txt.length + 1));
+    o.states = n; o.stateText = txt;
+    if (o.pa) o.pa = o.pa.map(v => v === null || v === undefined ? v : Math.min(n, v));
+    if (!o.pa && o.value > n) o.value = n; if (o.rd > n) o.rd = n;
+  }
+  if (b.relinquishDefault !== undefined) {
+    if (!o.pa || !pt) throw new Error('relinquishDefault applies to commandable AO/BO/MSO objects only');
+    const v = num(b.relinquishDefault, 'relinquishDefault');
+    if (isBin(o.t) && v !== 0 && v !== 1) throw new Error('relinquishDefault of a binary object is 0 or 1'); if (isMs(o.t) && (!Number.isInteger(v) || v < 1 || v > o.states)) throw new Error('relinquishDefault must be a state 1-' + o.states);
+    o.rd = v;
+  }
+  S.dirty = true; afterChange(d, o); return { ok: true, object: key(o), name: o.name };
+}
+function deviceConfig(d, b) {                                // Device object identity properties
+  const map = { deviceName: 'name', description: 'desc', vendorName: 'vendorName', modelName: 'model', firmwareRevision: 'fw', applicationSoftwareVersion: 'appVer' };
+  for (const k of Object.keys(map)) if (b[k] !== undefined) { const v = String(b[k]); if (k === 'deviceName' && !v.trim()) throw new Error('deviceName cannot be empty'); if (k === 'deviceName' && S.devices.some(x => x !== d && x.name === v)) throw new Error('device name "' + v + '" is already used by device ' + S.devices.find(x => x !== d && x.name === v).inst); d[map[k]] = v; }
+  if (b.vendorId !== undefined) { const v = Number(b.vendorId); if (!Number.isInteger(v) || v < 0 || v > 65535) throw new Error('vendorId must be 0-65535'); d.vendorId = v; }
+  S.dirty = true; return { ok: true, device: d.inst, name: d.name };
+}
 function api(msg) {
   const cmd = msg.req.params.cmd, m = msg.req.method, b = msg.payload && typeof msg.payload === 'object' ? msg.payload : {};
   const q = msg.req.query || {};
@@ -2553,6 +2587,8 @@ function api(msg) {
         if (b.sim) o.sim = b.sim;
         S.dirty = true; afterChange(d, o); res = { ok: true, value: pvOf(o), eventState: STATE_NAME[evState(o)] };
       }
+      else if (cmd === 'point-config') res = pointConfig(dev(b.deviceInstance), b);
+      else if (cmd === 'device-config') res = deviceConfig(dev(b.deviceInstance), b);
       else throw new Error('unknown POST ' + cmd);
     }
     msg.payload = res; msg.statusCode = 200;
@@ -2566,6 +2602,7 @@ function api(msg) {
 try {
   if (msg.req && msg.res) api(msg);
   else if (msg.topic === 'tick') tick();
+  else if (msg.topic === 'save') save();                       // host asks for a snapshot of the state (Excel import works on a copy)
   else if (msg.topic === 'load' || msg.topic === 'load-default') load(msg);
   else if (msg.topic === 'sc') S.scOn = !!msg.enabled;       // standalone host: BACnet/SC hub running
   else if (msg.topic === 'log') log(msg.dir || 'SYS', msg.svc, msg.src || '', msg.dst || '', msg.info || '');

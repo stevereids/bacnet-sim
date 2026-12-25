@@ -4,7 +4,7 @@ Dec 25, 2026 · Steve Reid
 
 ## How to use this reference
 
-Every setting below is a JSON field sent to the simulator’s API (base `http://127.0.0.1:8080/bacnet-sim/api` for the standalone program; the same requests the web page makes). This reference covers simulator version 1.6.0.
+Every setting below is a JSON field sent to the simulator’s API (base `http://127.0.0.1:8080/bacnet-sim/api` for the standalone program; the same requests the web page makes). This reference covers simulator version 1.7.0.
 
 | To | Request | Body or query |
 | --- | --- | --- |
@@ -56,6 +56,27 @@ Every device also gets NC:1 to NC:3, a Network Port NP:1 and, unless counted abo
 | `POST restart` | `{}` | Stops and starts the simulation from its saved state |
 | `POST clear-devices` | `{"restart": true}` | Removes every device |
 | `POST ede-import` | `files`, `mode` (`update`, `add`, `replace`), `removeMissing`, `updateValues`, `sim`, `dryRun`, `restart` | Imports an EDE export (see the User Guide’s import section) |
+
+### Device identity: `POST device-config`
+
+`{"deviceInstance": 1001, "deviceName": "AHU-1", "description": "Air handling unit 1"}`. Also takes `vendorId` (0 to 65535), `vendorName`, `modelName`, `firmwareRevision` and `applicationSoftwareVersion`. Device names must be unique in the simulator.
+
+### Point identity: `POST point-config`
+
+`{"deviceInstance": 1001, "object": "AI:3", ...fields}`. Changes how an analog, binary or multi-state object is named and shown; `name` and `desc` work on any object.
+
+| Field | Objects | Meaning |
+| --- | --- | --- |
+| `name`, `desc` | all | Object\_Name (unique in the device) and Description |
+| `units`, `covInc` | AI, AO, AV | Engineering units number and COV\_Increment |
+| `activeText`, `inactiveText` | BI, BO, BV | Texts for 1 and 0 |
+| `states` | MSI, MSO, MSV | Number\_Of\_States, 1 to 255 |
+| `stateText` | MSI, MSO, MSV | `["Off", "Low", "High"]` or `"Off, Low, High"`; sets the number of states when `states` is not given |
+| `relinquishDefault` | AO, BO, MSO | Value when no priority is commanded |
+
+### Excel workbook
+
+The same settings can be edited in bulk in Excel: **Download Excel** / **Upload Excel** on the web page, or `--export-xlsx` / `--import-xlsx` offline (see the User Guide). Each column heading in the workbook corresponds to a field in this reference, and the column’s help text names it.
 
 ## Points: analog, binary and multi-state objects
 

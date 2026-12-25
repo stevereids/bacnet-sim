@@ -7,8 +7,8 @@ A BACnet/IP device simulator for HVAC / BMS engineers. One process presents any 
 | | |
 |---|---|
 | **Windows program** | **[bacnet-sim.exe](https://github.com/stevereids/bacnet-sim/releases/latest/download/bacnet-sim.exe)** - latest release, one file, no install (64-bit Windows 10/11/Server) |
-| **User Guide (PDF)** | **[BACnet-Sim-User-Guide.pdf](https://github.com/stevereids/bacnet-sim/raw/main/docs/BACnet-Sim-User-Guide.pdf)** - 38 pages: setup, reverse proxy, web page, API, alarms, trend logs, schedules and exception schedules, Windows service, EDE import, troubleshooting ([view on GitHub](docs/BACnet-Sim-User-Guide.pdf)) |
-| **Object Settings Reference (PDF)** | **[BACnet-Sim-Object-Settings-Reference.pdf](https://github.com/stevereids/bacnet-sim/raw/main/docs/BACnet-Sim-Object-Settings-Reference.pdf)** - 22 pages: every JSON setting of every configurable object type, the simulation modes and bacnet-sim.json ([Markdown version](docs/object-settings-reference.md)) |
+| **User Guide (PDF)** | **[BACnet-Sim-User-Guide.pdf](https://github.com/stevereids/bacnet-sim/raw/main/docs/BACnet-Sim-User-Guide.pdf)** - 39 pages: setup, reverse proxy, web page, API, alarms, trend logs, schedules and exception schedules, Windows service, EDE import, troubleshooting ([view on GitHub](docs/BACnet-Sim-User-Guide.pdf)) |
+| **Object Settings Reference (PDF)** | **[BACnet-Sim-Object-Settings-Reference.pdf](https://github.com/stevereids/bacnet-sim/raw/main/docs/BACnet-Sim-Object-Settings-Reference.pdf)** - 23 pages: every JSON setting of every configurable object type, the simulation modes and bacnet-sim.json ([Markdown version](docs/object-settings-reference.md)) |
 | **Node-RED flow** | [bacnet-sim-flow.json](https://raw.githubusercontent.com/stevereids/bacnet-sim/main/node-red/bacnet-sim-flow.json) (right-click, Save link as) |
 | **All versions** | [Releases page](https://github.com/stevereids/bacnet-sim/releases) |
 
@@ -29,6 +29,7 @@ Runs two ways, from the same source (`src/`):
 - Objects: Device, AI, AO, AV, BI, BO, BV, MSI, MSO, MSV, Notification Class, Trend Log, Schedule (weekly and **exception schedules**: special events by date, date range, week-and-day or Calendar reference, with priorities), **Calendar, Event Enrollment, Loop (PID), Life Safety Point, Life Safety Zone, Accumulator, Access Door, Access Point**, the **value objects** (CharacterString, Integer, Positive Integer, Large Analog, BitString, OctetString, Date, Time, DateTime and the pattern values), **Structured View**, **Network Port** (on every device), **Trend Log Multiple** and **Event Log**, and the HVAC plant control objects **Staging, Timer, Averaging, Pulse Converter, Load Control, Command, Program, Group, Global Group**, which can command other simulated points to build control sequences; Property_List on every object. Database_Revision follows object changes and can be set by hand.
 - Web UI (`/bacnet-sim`) and JSON admin API; **simulation settings page** (`/bacnet-sim/sim`) to inspect every point's live value and change its simulation (sine, ramp, random, toggle, follow, static), write values, set out-of-service/fault/alarm flags and apply one setting to many points at once; **EDE import page** (`/bacnet-sim/import`) to clear, add or update devices from EDE files, with a restart option.
 - **BACnet/SC hub or node** (standalone program): TLS 1.3 WebSocket hub with mutual certificate authentication, forwarding between SC nodes, simulated devices reachable from SC; or **node mode** (`scNode` / `--sc-node`) to join an external hub (e.g. a PXC7; Desigo CC is always a node, so with Desigo CC the simulator is the hub) with failover and automatic reconnect; built-in lab CA, certificate and CSR-signing tools (`--sc-make-certs`, `--sc-sign-csr`); hub status and connection diagnostics on the web page; a BACnet/SC node test client (`--sc-test`). See [docs/bacnet-sc.md](docs/bacnet-sc.md).
+- **Excel round trip** (standalone program): **Download Excel** / **Upload Excel** on the web page, or `--export-xlsx` / `--import-xlsx [--dry-run]` offline, for bulk editing of devices and objects. One sheet per object type with an EXAMPLE row of each type to copy, help on every column, and a full check with errors by sheet, row and column before anything changes. See the User Guide, "Editing the configuration in Excel".
 - Runs on Windows (single exe) and on **Linux** (plain Node.js, optionally as a systemd service); see [docs/linux.md](docs/linux.md).
 - Works behind a reverse proxy (nginx, IIS, Apache, Caddy) under any path; see [docs/standalone.md](docs/standalone.md#behind-a-reverse-proxy).
 - `tools/ede-to-state.js`: the same converter as a command line script, producing a state file offline.
@@ -51,6 +52,7 @@ Bump `version` in `package.json` and push to `main`. When the tests pass, CI bui
 
 ```
 src/            bacnet-codec.js  engine.js  ede-core.js  ui.html  import.html  main.js  bacnet-sc.js (BACnet/SC hub, standalone only)
+                xlsx.js + sheet-core.js (Excel export/import, standalone only)
 node-red/       build-flow.js (builds the flow from src/), bacnet-sim-flow.json (generated), tests
 tools/          ede-to-state CLI (generated from src/ede-core.js), tests, sample EDE files
 test/           standalone (UDP/HTTP end to end), BACnet/SC hub (TLS/WebSocket end to end) and object-type tests

@@ -7,13 +7,13 @@
 // Zero npm dependencies - only Node built-ins - so it bundles into one .exe.
 // ============================================================================
 const fs = require('fs'), path = require('path'), http = require('http'), dgram = require('dgram'), crypto = require('crypto');
-const VERSION = '1.6.1';
+const VERSION = '1.7.0';
 let isSea = false; try { isSea = require('node:sea').isSea(); } catch (e) { /* older Node or not a single-executable app */ }
 
 // Assets are embedded by build.js (__ASSETS__); when run from source they are read from this folder.
 const A = typeof __ASSETS__ !== 'undefined' ? __ASSETS__ : (() => {
   const rd = f => fs.readFileSync(path.join(__dirname, f), 'utf8');
-  return { codec: rd('bacnet-codec.js'), ede: rd('ede-core.js'), engine: rd('engine.js'), sc: rd('bacnet-sc.js'), ui: rd('ui.html'), importPage: rd('import.html'), simPage: rd('sim.html') };
+  return { codec: rd('bacnet-codec.js'), ede: rd('ede-core.js'), engine: rd('engine.js'), sc: rd('bacnet-sc.js'), ui: rd('ui.html'), importPage: rd('import.html'), simPage: rd('sim.html'), xlsx: rd('xlsx.js'), sheet: rd('sheet-core.js') };
 })();
 
 // ------------------------------------------------------------------ settings
@@ -76,6 +76,11 @@ Usage: bacnet-sim [options]
   --allow-host <names>   comma-separated host names a reverse proxy may send while the web UI is local-only
   --state <file>         state file (default ${DEFAULTS.stateFile})
   --verbose              print protocol log to the console
+
+Excel (works on the state file, then exits; stop the simulator before importing):
+  --export-xlsx <file>   write the configuration to an Excel workbook, one sheet per object type
+  --import-xlsx <file>   check the workbook and apply its changes to the state file (a backup is kept)
+  --dry-run              with --import-xlsx: only check and list the changes
   --version, --help
 
 BACnet/SC hub (see docs/bacnet-sc.md):
@@ -104,14 +109,14 @@ BACnet/SC node test client (connects to a hub, reports every step, writes sc-tes
   --sc-ip <address>      connect to this IP address instead of looking up the URI's host name
 `;
 function keyLogPath() { const v = (typeof args !== 'undefined' && args['sc-keylog']) || process.env.SSLKEYLOGFILE; return v ? require('path').resolve(String(v)) : ''; }
-const VALUE_FLAGS = ['config', 'udp-port', 'bind', 'broadcast', 'network', 'http-port', 'http-bind', 'state', 'allow-host', 'sc-port', 'sc-names', 'sc-sign-csr', 'sc-make-node', 'sc-test', 'sc-pfx', 'sc-pass', 'sc-cert', 'sc-key', 'sc-ca', 'sc-ip', 'sc-keylog', 'sc-node', 'sc-failover'];
+const VALUE_FLAGS = ['config', 'udp-port', 'bind', 'broadcast', 'network', 'http-port', 'http-bind', 'state', 'allow-host', 'sc-port', 'sc-names', 'sc-sign-csr', 'sc-make-node', 'sc-test', 'sc-pfx', 'sc-pass', 'sc-cert', 'sc-key', 'sc-ca', 'sc-ip', 'sc-keylog', 'sc-node', 'sc-failover', 'export-xlsx', 'import-xlsx'];
 function parseArgs(argv) {                                      // tolerant: ignores anything that is not a --flag (the exe path may appear in argv)
   const o = {};
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i]; if (!a.startsWith('--')) continue;
     const eq = a.indexOf('='), k = eq < 0 ? a.slice(2) : a.slice(2, eq);
     if (VALUE_FLAGS.includes(k)) { o[k] = eq < 0 ? argv[++i] : a.slice(eq + 1); if (o[k] === undefined) fatal('missing value for --' + k); }
-    else if (['verbose', 'help', 'version', 'sc-hub', 'sc-make-certs', 'sc-trace', 'sc-insecure', 'sc-no-read'].includes(k)) o[k] = true;
+    else if (['verbose', 'help', 'version', 'sc-hub', 'sc-make-certs', 'sc-trace', 'sc-insecure', 'sc-no-read', 'dry-run'].includes(k)) o[k] = true;
     else fatal('unknown option --' + k + '\n\n' + HELP);
   }
   return o;
@@ -216,6 +221,41 @@ if (cfg.scNode.enabled && !args['sc-test']) {
   if (!(Number(cfg.scNode.reconnectDelay) >= 1)) fatal('scNode.reconnectDelay must be at least 1 second');
 }
 const statePath = rel(cfg.stateFile);
+
+// ------------------------------------------------------------------ Excel round trip (run and exit)
+const loadMod = (src, name) => { const m = { exports: {} }; try { new Function('module', 'require', src)(m, require); } catch (e) { fatal('internal module ' + name + ': ' + e.message); } return m.exports; };
+const XL = loadMod(A.xlsx, 'xlsx'), SHEET = loadMod(A.sheet, 'sheet-core');
+const engineSrc0 = { codec: A.codec, ede: A.ede, engine: A.engine, port: cfg.udpPort, network: cfg.network };
+if (args['export-xlsx'] || args['import-xlsx']) { xlsxCli().then(code => process.exit(code), e => fatal(e.stack || e.message)); return; }
+async function xlsxCli() {
+  const stateTxt = fs.existsSync(statePath) ? fs.readFileSync(statePath, 'utf8') : null;
+  if (!stateTxt) say('note: no state file ' + statePath + ' yet - working on the built-in demo devices');
+  let host; try { host = SHEET.createEngineHost(engineSrc0, stateTxt); } catch (e) { fatal('cannot load ' + statePath + ': ' + e.message); }
+  if (args['export-xlsx']) {
+    const out = path.resolve(process.cwd(), args['export-xlsx']);
+    const buf = XL.write(SHEET.exportBook(host, { src: engineSrc0 }), { title: 'BACnet simulator configuration' });
+    try { fs.writeFileSync(out, buf); } catch (e) { fatal('cannot write ' + out + ': ' + e.message + (e.code === 'EBUSY' || e.code === 'EPERM' ? ' (is it open in Excel?)' : '')); }
+    say('exported ' + statePath + ' to ' + out);
+    return 0;
+  }
+  const inFile = path.resolve(process.cwd(), args['import-xlsx']), dry = !!args['dry-run'];
+  if (!dry) {                                                  // a running simulator would overwrite the state file again
+    const busy = await new Promise(res => { const s = dgram.createSocket({ type: 'udp4', reuseAddr: false }); s.once('error', e => res(e.code === 'EADDRINUSE')); s.bind(cfg.udpPort, cfg.bindAddress, () => s.close(() => res(false))); });
+    if (busy) fatal('UDP port ' + cfg.udpPort + ' is in use - the simulator seems to be running. Stop it first, or use "Upload Excel" on its web page to change the running simulator.\n(Use --dry-run to only check the workbook.)');
+  }
+  let sheets; try { sheets = XL.read(fs.readFileSync(inFile)); } catch (e) { fatal('cannot read ' + inFile + ': ' + e.message); }
+  const plan = SHEET.planImport(host, sheets);
+  const rep = SHEET.report(plan); console.log(rep);
+  const repFile = inFile.replace(/\.xlsx$/i, '') + '-import-report.txt';
+  try { fs.writeFileSync(repFile, 'Import of ' + inFile + ' into ' + statePath + (dry ? ' (dry run)' : '') + ' at ' + new Date().toISOString() + '\n\n' + rep + '\n'); say('report written to ' + repFile); } catch (e) { /* not essential */ }
+  if (!plan.ok) { console.error('\nNothing was changed. Correct the cells listed above and import again.'); return 2; }
+  if (dry) { say('dry run: ' + plan.changes.length + ' change(s) found, state file not changed'); return 0; }
+  if (!plan.changes.length) { say('nothing to change'); return 0; }
+  if (stateTxt) { const bak = statePath + '.bak-' + new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15); fs.writeFileSync(bak, stateTxt); say('previous state saved as ' + bak); }
+  const tmp = statePath + '.tmp'; fs.writeFileSync(tmp, host.snapshot()); fs.renameSync(tmp, statePath);
+  say('state file ' + statePath + ' updated with ' + plan.changes.length + ' change(s); start the simulator to use it');
+  return 0;
+}
 
 // ------------------------------------------------------------------ BACnet/SC: certificate commands (run and exit)
 const scModule = { exports: {} }; new Function('module', 'require', A.sc)(scModule, require);
@@ -404,6 +444,7 @@ function startHttp() {
     if (p === '/bacnet-sim/sim') return req.method === 'GET' ? send(200, A.simPage, 'text/html; charset=utf-8') : send(405, 'method not allowed');
     if (p === '/bacnet-sim/import') return req.method === 'GET' ? send(200, A.importPage, 'text/html; charset=utf-8') : send(405, 'method not allowed');
     if (p === '/bacnet-sim/api/sc') return req.method === 'GET' ? send(200, JSON.stringify(hub ? Object.assign({ mode: 'hub' }, hub.status()) : scNode ? scNode.status() : { enabled: false }), 'application/json') : send(405, 'method not allowed');
+    if (p === '/bacnet-sim/xlsx') return xlsxHttp(req, res, send);
     const m = p.match(/^\/bacnet-sim\/api\/([A-Za-z0-9-]+)$/);
     if (!m) return send(404, 'not found');
     const call = payload => { try { run({ req: { method: req.method, params: { cmd: m[1] }, query: Object.fromEntries(u.searchParams) }, res: {}, payload, _http: res }); } catch (e) { send(500, JSON.stringify({ error: e.message }), 'application/json'); } };
@@ -429,6 +470,39 @@ function printLog() {
   if (lastLog && i < 0) i = Math.max(-1, L.length - 51);
   for (const e of L.slice(i + 1)) console.log(e.ts.slice(0, 19).replace('T', ' '), e.dir.padEnd(3), String(e.svc).padEnd(28), e.src, '->', e.dst, e.info || '');
   lastLog = L[L.length - 1] || lastLog;
+}
+// ------------------------------------------------------------------ Excel download / upload on the web page (changes the running simulator)
+const liveHost = {
+  api(method, cmd, body, query) { const o = run({ req: { method, params: { cmd }, query: query || {} }, res: {}, payload: body || {} }); const r = o[1][o[1].length - 1]; return { code: r.statusCode || 200, body: r.payload }; },
+  snapshot() { const o = run({ topic: 'save' }); return o[2].length ? o[2][o[2].length - 1].payload : null; }
+};
+function xlsxHttp(req, res, send) {
+  const json = (code, v) => send(code, JSON.stringify(v), 'application/json');
+  if (req.method === 'GET') {
+    let buf; try { buf = XL.write(SHEET.exportBook(liveHost, { src: engineSrc0 }), { title: 'BACnet simulator configuration' }); } catch (e) { return json(500, { error: 'export failed: ' + e.message }); }
+    const name = 'bacnet-sim-config-' + new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 13) + '.xlsx';
+    res.writeHead(200, { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'content-disposition': 'attachment; filename="' + name + '"', 'cache-control': 'no-store' });
+    return res.end(buf);
+  }
+  if (req.method !== 'POST') return send(405, 'method not allowed');
+  if (!/^application\/json/i.test(req.headers['content-type'] || '')) return json(415, { error: 'Content-Type must be application/json' });
+  const chunks = []; let size = 0, over = false;
+  req.on('data', c => { size += c.length; if (size > 40e6) { over = true; req.destroy(); } else chunks.push(c); });
+  req.on('end', () => {
+    if (over) return;
+    let b; try { b = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (e) { return json(400, { error: 'invalid JSON' }); }
+    let sheets; try { sheets = XL.read(Buffer.from(String(b.file || ''), 'base64')); } catch (e) { return json(400, { error: e.message }); }
+    try {
+      const scratch = SHEET.createEngineHost(engineSrc0, liveHost.snapshot());   // check everything on a copy first
+      const plan = SHEET.planImport(scratch, sheets), out = { ok: plan.ok, dryRun: !!b.dryRun, errors: plan.errors, warnings: plan.warnings, changes: plan.changes, report: SHEET.report(plan) };
+      if (plan.ok && !b.dryRun && plan.changes.length) {
+        const fail = SHEET.applyOps(liveHost, plan.ops); liveHost.snapshot();
+        out.applied = plan.ops.length - fail.length; if (fail.length) { out.ok = false; out.applyErrors = fail; }
+        say('Excel upload: ' + plan.changes.length + ' change(s) applied' + (fail.length ? ', ' + fail.length + ' failed: ' + fail.join('; ') : ''));
+      }
+      json(200, out);
+    } catch (e) { json(500, { error: 'import failed: ' + e.message }); }
+  });
 }
 function ready() {
   const S = store.S;

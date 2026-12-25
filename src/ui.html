@@ -37,6 +37,7 @@ th{font-size:12px;color:var(--mut);font-weight:600;background:var(--head)}tr.cur
  <h1>BACnet/IP Simulator</h1>
  <a href="sim" id="simlink">Simulation settings</a>
  <a href="import" id="implink">Import EDE files / manage devices</a>
+ <span id="xlbox" style="display:none"><a href="xlsx" id="xldl" title="Every device and object in an Excel workbook, one sheet per object type">Download Excel</a> <button onclick="document.getElementById('xlfile').click()" title="Check an edited workbook, see the changes, then apply them">Upload Excel</button><input type="file" id="xlfile" accept=".xlsx" style="display:none" onchange="xlUp(this)"></span>
  <label>Device <select id="devsel" onchange="sel(Number(this.value))"></select></label>
  <span class="sp"></span><span id="stats" class="mut"></span>
  <button onclick="if(confirm('Restart the simulator? Devices are rebuilt from the saved configuration, COV subscriptions and pending confirmations are dropped.'))post('restart',{})">Restart simulator</button>
@@ -79,11 +80,17 @@ th{font-size:12px;color:var(--mut);font-weight:600;background:var(--head)}tr.cur
  <span class="mut" style="font-size:12px" title="Press L anywhere on the page to open or close the log">press L</span></div>
  <div id="logbody"><div id="log"></div></div></div>
 <div id="toast"></div>
+<dialog id="xldlg" style="max-width:min(1000px,94vw);width:94vw;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--fg)"><h3 id="xlh" style="margin:0 0 8px">Excel upload</h3><pre id="xlrep" style="max-height:60vh;overflow:auto;white-space:pre-wrap;font:12px ui-monospace,Consolas,monospace;margin:0 0 10px"></pre><div style="display:flex;gap:8px;justify-content:flex-end"><button id="xlapply">Apply changes</button><button onclick="document.getElementById('xldlg').close()">Close</button></div></dialog>
 <script>
 var base=location.pathname.replace(/\/$/,'')+'/api/',home=location.pathname.replace(/\/$/,''),cur=null,logRows=[];
-document.getElementById('implink').href=home+'/import';document.getElementById('simlink').href=home+'/sim';document.getElementById('simlink2').href=home+'/sim';
+document.getElementById('implink').href=home+'/import';document.getElementById('xldl').href=home+'/xlsx';fetch(home+'/xlsx',{method:'HEAD'}).then(function(r){if(r.status!==404)document.getElementById('xlbox').style.display=''}).catch(function(){});document.getElementById('simlink').href=home+'/sim';document.getElementById('simlink2').href=home+'/sim';
 function jsn(r){return r.json().catch(function(){return {error:'HTTP '+r.status+' '+r.statusText+' (not a reply from the simulator API)'}})}
 function get(c){return fetch(base+c).then(jsn)}
+function xlUp(inp){var f=inp.files[0];inp.value='';if(!f)return;var rd=new FileReader();rd.onload=function(){var b64=String(rd.result).replace(/^data:[^,]*,/,'');xlSend(f.name,b64,true)};rd.readAsDataURL(f)}
+function xlSend(name,b64,dry){toast(dry?'Checking '+name+' ...':'Applying ...');fetch(home+'/xlsx',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({file:b64,dryRun:dry})}).then(jsn).then(function(j){
+ var d=document.getElementById('xldlg'),a=document.getElementById('xlapply');if(j.error){toast('Error: '+j.error,true);return}
+ document.getElementById('xlh').textContent=(dry?'Check of ':'Applied ')+name+(j.ok?'':' - errors');document.getElementById('xlrep').textContent=j.report+(j.applyErrors?'\n\nFailed while applying:\n'+j.applyErrors.join('\n'):'');
+ a.style.display=dry&&j.ok&&j.changes.length?'':'none';a.textContent='Apply '+j.changes.length+' change(s)';a.onclick=function(){d.close();xlSend(name,b64,false)};if(!d.open)d.showModal();if(!dry){toast(j.ok?'Applied':'Some changes failed',!j.ok);refresh()}})}
 var tt;function toast(m,err){var t=document.getElementById('toast');t.textContent=m;t.className='show'+(err?' err':'');clearTimeout(tt);tt=setTimeout(function(){t.className=''},err?5000:1800)}
 function post(c,b){return fetch(base+c,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)}).then(jsn).then(function(j){if(j.error)toast('Error: '+j.error,true);else toast('OK');refresh();return j})}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
