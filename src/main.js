@@ -7,7 +7,7 @@
 // Zero npm dependencies - only Node built-ins - so it bundles into one .exe.
 // ============================================================================
 const fs = require('fs'), path = require('path'), http = require('http'), dgram = require('dgram'), crypto = require('crypto');
-const VERSION = '1.8.0';
+const VERSION = '1.8.1';
 let isSea = false; try { isSea = require('node:sea').isSea(); } catch (e) { /* older Node or not a single-executable app */ }
 
 // Assets are embedded by build.js (__ASSETS__); when run from source they are read from this folder.
@@ -452,9 +452,11 @@ function startHttp() {
     if (req.method !== 'POST') return send(405, 'method not allowed');
     // JSON content-type required: forces a CORS preflight, so other websites in the browser cannot change the simulator
     if (!/^application\/json/i.test(req.headers['content-type'] || '')) return send(415, JSON.stringify({ error: 'Content-Type must be application/json' }), 'application/json');
-    const chunks = []; let size = 0;
-    req.on('data', c => { size += c.length; if (size > 5e6) { req.destroy(); } else chunks.push(c); });
-    req.on('end', () => { let body = {}; try { const t = Buffer.concat(chunks).toString('utf8'); body = t ? JSON.parse(t) : {}; } catch (e) { return send(400, JSON.stringify({ error: 'invalid JSON' }), 'application/json'); } call(body); });
+    const chunks = []; let size = 0, over = false;
+    const LIMIT = 60e6;                                          // EDE / SiB-X uploads of large sites are 10 MB and more
+    req.on('data', c => { if (over) return; size += c.length; if (size > LIMIT) { over = true; chunks.length = 0; res.setHeader('connection', 'close'); send(413, JSON.stringify({ error: 'the upload is larger than ' + LIMIT / 1e6 + ' MB, the most the simulator accepts in one request' }), 'application/json'); } else chunks.push(c); });
+    req.on('end', () => {
+      if (over) return; let body = {}; try { const t = Buffer.concat(chunks).toString('utf8'); body = t ? JSON.parse(t) : {}; } catch (e) { return send(400, JSON.stringify({ error: 'invalid JSON' }), 'application/json'); } call(body); });
   });
   server.on('error', e => {
     if (e.code === 'EADDRINUSE') fatal('HTTP port ' + cfg.httpPort + ' is already in use (httpPort setting, 0 disables the web UI).');

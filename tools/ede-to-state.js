@@ -389,7 +389,7 @@ function sibxConvert(text, opt, warn) {
     if (!devEo) { if (bac.size) warn('container ' + oc.a.ID + ': ' + bac.size + ' BACnet objects but no Device object - skipped'); continue; }
     if (devices.some(d => d.inst === devEo.inst)) { warn('device ' + devEo.inst + ' appears twice (container ' + oc.a.ID + ') - the second is skipped'); continue; }
     const panel = [...bac.values()].find(b => /^Panel\w/.test(b.eot));
-    const model = panel && /^Panel(\w+)$/.exec(panel.eot) ? /^Panel(\w+)$/.exec(panel.eot)[1].toUpperCase() : 'FS20';
+    const model = panel && /^Panel(\w+)$/.exec(panel.eot) ? /^Panel(\w+)$/.exec(panel.eot)[1].toUpperCase().replace(/^FC0+(?=\d)/, 'FC') : 'FS20';   // PanelFc0722 -> FC722
     const txt = b => (b && b.p.customerText && b.p.customerText[0]) || '';
     const d = { inst: devEo.inst, name: devEo.name || 'FS20 panel ' + devEo.inst, desc: txt(panel) || txt(devEo) || 'Siemens ' + model + ' fire panel', objs: new Map(),
       vendorId: 7, vendorName: 'Siemens Schweiz AG', model, fw: docVer || '1.0.0', appVer: mdVer || docVer || '1.0.0', noAutoTL: true, noAutoSCH: true, noAutoNP: true };

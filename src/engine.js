@@ -2617,7 +2617,7 @@ function api(msg) {
     }
     msg.payload = res; msg.statusCode = 200;
   } catch (e) { msg.payload = { error: e.message }; msg.statusCode = 400; }
-  try { dbCheckAll('changed through the web page / API'); } catch (e) { /* never break the API answer */ }
+  if (msg.req.method !== 'GET') try { dbCheckAll('changed through the web page / API'); } catch (e) { /* never break the API answer */ }
   msg.headers = { 'content-type': 'application/json' };
   out[1].push(msg);
 }
