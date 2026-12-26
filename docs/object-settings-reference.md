@@ -4,7 +4,7 @@ Dec 25, 2026 · Steve Reid
 
 ## How to use this reference
 
-Every setting below is a JSON field sent to the simulator’s API (base `http://127.0.0.1:8080/bacnet-sim/api` for the standalone program; the same requests the web page makes). This reference covers simulator version 1.7.0.
+Every setting below is a JSON field sent to the simulator’s API (base `http://127.0.0.1:8080/bacnet-sim/api` for the standalone program; the same requests the web page makes). This reference covers simulator version 1.8.0.
 
 | To | Request | Body or query |
 | --- | --- | --- |
@@ -244,6 +244,21 @@ Changing any field restarts the integral term.
 | `oos`, `fault` | Out\_Of\_Service; fault |
 
 A LifeSafetyOperation request from a client changes `silenced`, and a reset (4 to 6) returns the point to quiet.
+
+States and modes take 0 to 65535: 256 and above are vendor values, such as Siemens’ 256 ISA system fault, 267 ISA non-default mode, 269 ISA activated and 285 ISA walk test.
+
+**Alarm reporting (CHANGE\_OF\_LIFE\_SAFETY): `POST alarm-config`**
+
+`{"deviceInstance": 1, "object": "LSZ:1203", ...fields}`. Off until event enable is set; a SiB-X import sets it from the file.
+
+| Field | Meaning |
+| --- | --- |
+| `lifeSafetyAlarmValues` | States that give event state life-safety-alarm, for example `[2]` (alarm) |
+| `alarmValues` | States that give offnormal, for example `[1, 16, 267]` (pre-alarm, abnormal, vendor 267) |
+| `faultValues` | States that give fault (Reliability multi-state-fault), for example `[3]` |
+| `eventEnable`, `enabled`, `notifyType`, `timeDelay`, `notificationClass` | As for analog and binary inputs |
+
+States can be numbers or names (`quiet`, `pre-alarm`, `alarm`, `fault`, `fault-pre-alarm`, `fault-alarm`, `not-ready`, `active`, `tamper`, `test-alarm`, `test-active`, `test-fault`, `test-fault-alarm`, `holdup`, `duress`, `tamper-alarm`, `abnormal`, `emergency-power`, `delayed`, `blocked`, `local-alarm`, `general-alarm`, `supervisory`, `test-supervisory`). A change of `mode` while in alarm is reported again with the new mode.
 
 ### Accumulator (ACC): pulse meter
 

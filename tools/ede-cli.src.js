@@ -4,7 +4,7 @@ const path = require('path');
 const VERSION = '1.0.0';
 const HELP = `ede-to-state ${VERSION} - create a simulator state file from a BACnet EDE export
 
-Usage:  node ede-to-state.js <ede.csv> [options]
+Usage:  node ede-to-state.js <ede.csv | siemens-sibx.xml> [options]
 
   -o, --out <file>         output file (default: <ede name>-state.json beside the input)
       --state-texts <f>    state texts file   (default: <ede name>StateTexts.csv or <ede name>-State-Texts.csv beside the input; optional -
@@ -59,10 +59,10 @@ function main(argv) {
   const a = parseArgs(argv);
   if (a.help) { console.log(HELP); return; }
   if (a.version) { console.log(VERSION); return; }
-  if (a._.length !== 1) fail('give the EDE .csv file to convert (see --help)');
+  if (a._.length !== 1) fail('give the EDE .csv file (or Siemens SiB-X .xml file) to convert (see --help)');
   const input = path.resolve(a._[0]);
   if (!fs.existsSync(input)) fail('file not found: ' + input);
-  const base = input.replace(/\.csv$/i, '');
+  const base = input.replace(/\.(csv|xml)$/i, '');
   const sib = re => {                                     // <name>StateTexts.csv, <name>-State-Texts.csv, <name>_StateTexts.csv ...
     const dir = path.dirname(input), stem = path.basename(base).toLowerCase();
     const f = fs.readdirSync(dir).find(x => x.toLowerCase().startsWith(stem) && re.test(x.slice(stem.length).toLowerCase()) && /\.(csv|txt)$/i.test(x));
@@ -80,7 +80,7 @@ function main(argv) {
     return t.replace(/^\uFEFF/, '');
   };
   const files = [{ name: path.basename(input), text: rd(input) }];
-  if (fs.existsSync(stFile)) files.push({ name: 'x_StateTexts.csv', text: rd(stFile) });     // the names only tell the converter which file is which
+  if (!EDE.isSibx(files[0].text) && fs.existsSync(stFile)) files.push({ name: 'x_StateTexts.csv', text: rd(stFile) });     // the names only tell the converter which file is which
   if (fs.existsSync(unFile)) files.push({ name: 'x_UnitTexts.csv', text: rd(unFile) });
   if (fs.existsSync(tyFile)) files.push({ name: 'x_ObjectTypes.csv', text: rd(tyFile) });
   let r;

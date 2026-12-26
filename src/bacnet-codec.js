@@ -15,7 +15,7 @@ const B = (() => {
   const OTN = {}; for (const k in OT) OTN[OT[k]] = k;
 
   const PID = {
-    'acked-transitions': 0, 'ack-required': 1, 'alarm-value': 6, 'active-text': 4, 'notification-class': 17, 'deadband': 25, 'event-enable': 35, 'high-limit': 45, 'limit-enable': 52, 'low-limit': 59, 'notify-type': 72, 'priority': 86, 'recipient-list': 102, 'time-delay': 113, 'event-time-stamps': 130, 'application-software-version': 12, 'apdu-timeout': 11,
+    'acked-transitions': 0, 'ack-required': 1, 'alarm-value': 6, 'alarm-values': 7, 'fault-values': 39, 'life-safety-alarm-values': 166, 'active-text': 4, 'notification-class': 17, 'deadband': 25, 'event-enable': 35, 'high-limit': 45, 'limit-enable': 52, 'low-limit': 59, 'notify-type': 72, 'priority': 86, 'recipient-list': 102, 'time-delay': 113, 'event-time-stamps': 130, 'application-software-version': 12, 'apdu-timeout': 11,
     'cov-increment': 22, 'daylight-savings-status': 24, 'description': 28, 'device-address-binding': 30,
     'event-state': 36, 'firmware-revision': 44, 'inactive-text': 46, 'local-date': 56, 'local-time': 57,
     'max-apdu-length-accepted': 62, 'model-name': 70, 'number-of-apdu-retries': 73, 'number-of-states': 74,

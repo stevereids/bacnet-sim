@@ -32,8 +32,8 @@ const isMs = t => t === 'MSI' || t === 'MSO' || t === 'MSV';
 const isInput = t => t === 'AI' || t === 'BI' || t === 'MSI';
 const key = o => o.t + ':' + o.i;
 const pvOf = o => { if (o.pa) { for (const v of o.pa) if (v !== null && v !== undefined) return v; return o.rd; } return o.value; };
-const flagsOf = o => [!!(o.ev && o.ev.state), !!o.fault, false, !!o.oos];   // in-alarm follows the intrinsic event state
-const evState = o => (o.ev ? o.ev.state : 0);   // 0 normal, 2 offnormal, 3 high-limit, 4 low-limit
+const flagsOf = o => [!!(o.ev && o.ev.state), !!o.fault || !!(o.ev && o.ev.state === 1 && (o.t === 'LSP' || o.t === 'LSZ')), false, !!o.oos];   // in-alarm follows the intrinsic event state; a life safety fault value sets fault
+const evState = o => (o.ev ? o.ev.state : 0);   // 0 normal, 1 fault, 2 offnormal, 3 high-limit, 4 low-limit, 5 life-safety-alarm
 const XENC = { CAL: E.bool, EE: E.real, LP: E.real, LSP: E.enum, LSZ: E.enum, ACC: E.uint, AD: E.enum, SG: E.real, PC: E.real, TMR: E.uint, LC: E.enum, CMD: E.uint };
 const encVal = (o, v) => VK[o.t] ? encV(o, v) : XENC[o.t] ? XENC[o.t](v) : isAn(o.t) ? E.real(v) : isBin(o.t) ? E.enum(v) : E.uint(v);
 
@@ -309,7 +309,7 @@ function doWP(dev, c, a) {
 }
 
 // ------------------------------------------------------------- intrinsic alarming + notification classes
-const STATE_NAME = ['normal', 'fault', 'offnormal', 'high-limit', 'low-limit'];
+const STATE_NAME = ['normal', 'fault', 'offnormal', 'high-limit', 'low-limit', 'life-safety-alarm'];
 const bitsOf = (val, n) => {
   if (!val || val.t !== 'bitstring') throw new B.Err('error', 2, 9);
   const nb = (val.v.length - 1) * 8 - val.v[0]; if (nb !== n) throw new B.Err('error', 2, 37);
@@ -380,13 +380,17 @@ function destJson(d) {
   return j;
 }
 function applyAlarm(o, j) {                               // JSON config of intrinsic reporting parameters
-  if (!o.ev) throw new Error(key(o) + ' does not support intrinsic reporting (AI and BI only)');
+  if (!o.ev) throw new Error(key(o) + ' does not support intrinsic reporting (AI, BI, LSP and LSZ only)');
+  const lsList = (v, n) => { if (!isLS(o)) throw new Error(n + ': life safety points and zones only'); const a = Array.isArray(v) ? v : String(v).split(/[,;\s]+/).filter(Boolean); return [...new Set(a.map(x => { const k = typeof x === 'number' ? x : LS_STATE.indexOf(String(x).trim().toLowerCase().replace(/_/g, '-')) >= 0 ? LS_STATE.indexOf(String(x).trim().toLowerCase().replace(/_/g, '-')) : Number(x); if (!Number.isInteger(k) || k < 0 || k > 65535) throw new Error(n + ': "' + x + '" is not a life safety state (0-65535 or a name such as alarm, fault, pre-alarm)'); return k; }))]; };
+  if (j.alarmValues !== undefined) o.alarmValues = lsList(j.alarmValues, 'alarmValues');
+  if (j.lifeSafetyAlarmValues !== undefined) o.lsAlarmValues = lsList(j.lifeSafetyAlarmValues, 'lifeSafetyAlarmValues');
+  if (j.faultValues !== undefined) o.faultValues = lsList(j.faultValues, 'faultValues');
   const num = (v, n) => { const x = Number(v); if (!isFinite(x)) throw new Error(n + ' must be a number'); return x; }, arr = (v, n, l) => { if (!Array.isArray(v) || v.length !== l) throw new Error(n + ' needs ' + l + ' booleans'); return v.map(Boolean); };
   if (j.highLimit !== undefined) { if (!isOOR(o)) throw new Error('highLimit: out-of-range objects only'); o.hi = num(j.highLimit, 'highLimit'); }
   if (j.lowLimit !== undefined) { if (!isOOR(o)) throw new Error('lowLimit: out-of-range objects only'); o.lo = num(j.lowLimit, 'lowLimit'); }
   if (j.deadband !== undefined) { if (!isOOR(o)) throw new Error('deadband: out-of-range objects only'); o.db = Math.max(0, num(j.deadband, 'deadband')); }
   if (j.limitEnable !== undefined) { if (!isOOR(o)) throw new Error('limitEnable: out-of-range objects only'); o.limEn = arr(j.limitEnable, 'limitEnable [low,high]', 2); }
-  if (j.alarmValue !== undefined) { if (isOOR(o)) throw new Error('alarmValue: change-of-state objects only'); o.av = num(j.alarmValue, 'alarmValue') ? 1 : 0; }
+  if (j.alarmValue !== undefined) { if (isLS(o)) throw new Error('alarmValue: use alarmValues for life safety objects'); if (isOOR(o)) throw new Error('alarmValue: change-of-state objects only'); o.av = num(j.alarmValue, 'alarmValue') ? 1 : 0; }
   if (j.eventEnable !== undefined) o.evEn = arr(j.eventEnable, 'eventEnable [toOffnormal,toFault,toNormal]', 3);
   if (j.enabled !== undefined) o.evEn = j.enabled ? [true, true, true] : [false, false, false];
   if (j.notifyType !== undefined) { const n = j.notifyType === 'alarm' || j.notifyType === 0 ? 0 : j.notifyType === 'event' || j.notifyType === 1 ? 1 : -1; if (n < 0) throw new Error('notifyType must be alarm|event'); o.notify = n; }
@@ -398,7 +402,9 @@ function applyNC(o, j) {
   if (j.priority !== undefined) { if (!Array.isArray(j.priority) || j.priority.length !== 3 || j.priority.some(v => !(v >= 0 && v <= 255))) throw new Error('priority needs 3 values 0-255'); o.prio = j.priority.map(Number); }
   if (j.ackRequired !== undefined) { if (!Array.isArray(j.ackRequired) || j.ackRequired.length !== 3) throw new Error('ackRequired needs 3 booleans'); o.ack = j.ackRequired.map(Boolean); }
 }
+const LS_STATE = ['quiet', 'pre-alarm', 'alarm', 'fault', 'fault-pre-alarm', 'fault-alarm', 'not-ready', 'active', 'tamper', 'test-alarm', 'test-active', 'test-fault', 'test-fault-alarm', 'holdup', 'duress', 'tamper-alarm', 'abnormal', 'emergency-power', 'delayed', 'blocked', 'local-alarm', 'general-alarm', 'supervisory', 'test-supervisory'];
 const alarmJson = o => ({ object: key(o), name: o.name, eventState: STATE_NAME[o.ev.state], enabled: o.evEn.some(Boolean), eventEnable: o.evEn, highLimit: o.hi, lowLimit: o.lo, deadband: o.db, limitEnable: o.limEn, alarmValue: o.av,
+  alarmValues: o.alarmValues, lifeSafetyAlarmValues: o.lsAlarmValues, faultValues: o.faultValues,
   notifyType: o.notify ? 'event' : 'alarm', timeDelay: o.td, notificationClass: o.ncls, ackedTransitions: o.ev.ack, forced: !!o.alarm });
 
 // --- detection (OUT_OF_RANGE for AI, CHANGE_OF_STATE for BI)
@@ -406,22 +412,30 @@ function evalAlarm(dev, o, now) {
   if (!o.ev) return;
   const ev = o.ev, on = o.evEn.some(Boolean), pv = pvOf(o), s = ev.state;
   let want;
-  if (o.alarm) want = isOOR(o) ? 3 : 2;                                        // manually forced
+  if (o.alarm) want = isLS(o) ? 5 : isOOR(o) ? 3 : 2;                         // manually forced
   else if (!on) want = 0;                                                           // intrinsic reporting disabled
+  else if (isLS(o)) want = o.lsAlarmValues.includes(pv) ? 5 : o.alarmValues.includes(pv) ? 2 : o.faultValues.includes(pv) ? 1 : 0;   // CHANGE_OF_LIFE_SAFETY + FAULT_LIFE_SAFETY
   else if (isOOR(o)) {
     const lowEn = o.limEn[0], highEn = o.limEn[1];
     if (s === 0) want = highEn && pv > o.hi ? 3 : lowEn && pv < o.lo ? 4 : 0;
     else if (s === 3) want = !highEn ? 0 : lowEn && pv < o.lo ? 4 : pv < o.hi - o.db ? 0 : 3;
     else want = !lowEn ? 0 : highEn && pv > o.hi ? 3 : pv > o.lo + o.db ? 0 : 4;
   } else want = pv === o.av ? 2 : 0;
-  if (want === s) { ev.pend = null; return; }
+  if (want === s) {
+    ev.pend = null;
+    if (isLS(o) && s !== 0 && s !== 1 && on && ev.mode !== undefined && ev.mode !== o.mode) {   // mode changed while in alarm: offnormal -> offnormal again (with the new mode)
+      ev.mode = o.mode; const nc = ncOf(dev, o); ev.ts[0] = now; ev.ack[0] = !(o.evEn[0] && nc && nc.ack[0]); S.dirty = true;
+      log('SYS', 'EventState', key(o), '', STATE_NAME[s] + ' (mode changed to ' + o.mode + ')'); if (o.evEn[0]) raise(dev, o, s, s, 0, now, nc);
+    }
+    return;
+  }
   if (!(o.alarm || !on || !o.td)) {                                                 // time delay: condition must persist
     if (!ev.pend || ev.pend.to !== want) ev.pend = { to: want, since: now };
     if (now - ev.pend.since < o.td * 1000) return;
   }
   ev.pend = null;
-  const idx = want === 0 ? 2 : 0, nc = ncOf(dev, o), notify = on && o.evEn[idx];
-  ev.state = want; ev.ts[idx] = now; ev.ack[idx] = !(notify && nc && nc.ack[idx]);
+  const idx = transOf(want), nc = ncOf(dev, o), notify = on && o.evEn[idx];
+  ev.state = want; if (isLS(o)) ev.mode = o.mode; ev.ts[idx] = now; ev.ack[idx] = !(notify && nc && nc.ack[idx]);
   S.dirty = true;
   log('SYS', 'EventState', key(o), '', STATE_NAME[s] + ' -> ' + STATE_NAME[want] + ' (PV ' + pv + ')' + (notify ? '' : ' [no notification: ' + (on ? 'transition disabled' : 'intrinsic reporting disabled') + ']'));
   if (notify) raise(dev, o, s, want, idx, now, nc);
@@ -438,6 +452,9 @@ function raise(dev, o, from, to, idx, now, nc, br) {
     evType = 10;                                                                      // BUFFER_READY
     vals = Buffer.concat([E.open(10), E.open(0), E.objId(OT[o.t], o.i, 0), E.enum(131, 1), E.objId(8, dev.inst, 3), E.close(0), E.uint(br.prev, 1), E.uint(br.cur, 2), E.close(10)]);
     text = key(o) + ' ' + o.name + ': buffer ready, ' + br.n + ' new records (sequence ' + (br.prev + 1) + ' to ' + br.cur + ')';
+  } else if (isLS(o)) {
+    evType = 8;                                                                       // CHANGE_OF_LIFE_SAFETY: new-state, new-mode, status-flags, operation-expected
+    vals = Buffer.concat([E.open(8), E.enum(pv, 0), E.enum(o.mode, 1), E.bits(flagsOf(o), 2), E.enum(o.opExp || 0, 3), E.close(8)]);
   } else if (isOOR(o)) {
     evType = 5;                                                                       // OUT_OF_RANGE
     const lim = (to === 3 || (to === 0 && from === 3)) ? o.hi : o.lo;
@@ -521,7 +538,7 @@ function doAckAlarm(dev, c, a) {
   let ts = null, source = '';
   let t = r.tag(); if (!(t.ctx && t.num === 3 && t.open)) throw new B.Err('reject', 5); ts = readTimeStamp(r);
   if (!r.eof()) { t = r.tag(); if (t.ctx && t.num === 4) { const v = r.raw(t.len); source = v.slice(1).toString(v[0] === 0 ? 'utf8' : 'latin1'); } }
-  if (st > 4) throw new B.Err('error', 5, 73);                                     // not a state these objects can be in
+  if (st > 5) throw new B.Err('error', 5, 73);                                     // not a state these objects can be in
   const idx = transOf(st), ev = o.ev, what = TRANS_NAME[idx] + ' (' + (STATE_NAME[st] || st) + ')';
   if (!ev.ack[idx]) {
     // the acknowledgement must be for the latest transition of that kind, not an older one
@@ -1024,12 +1041,15 @@ const XN = { CAL: 'Calendar', EE: 'EventEnrollment', LP: 'Loop', LSP: 'LifeSafet
   SG: 'Staging', TMR: 'Timer', AVG: 'Averaging', PC: 'PulseConverter', LC: 'LoadControl', CMD: 'Command', PRG: 'Program', GRP: 'Group', GG: 'GlobalGroup' };
 const XO = { CAL: 1, EE: 1, LP: 1, LSP: 1, LSZ: 1, ACC: 1, AD: 1, AP: 1, BSV: 1, CSV: 1, DPV: 1, DV: 1, DTPV: 1, DTV: 1, IV: 1, LAV: 1, OSV: 1, PIV: 1, TPV: 1, TV: 1, SV: 1, NP: 1, SG: 1, TMR: 1, AVG: 1, PC: 1, LC: 1, CMD: 1, PRG: 1, GRP: 1, GG: 1 };
 const noEv = () => ({ state: 0, ack: [true, true, true], ts: [null, null, null], pend: null });
+// CHANGE_OF_LIFE_SAFETY intrinsic reporting of life safety points and zones (off until event-enable is set); values are BACnetLifeSafetyState numbers
+const lsEv = () => ({ alarmValues: [], lsAlarmValues: [], faultValues: [], evEn: [false, false, false], notify: 0, td: 0, ncls: 1, ev: noEv(), alarm: false });
+const isLS = o => o.t === 'LSP' || o.t === 'LSZ';
 const XD = {
   CAL: () => ({ desc: 'Calendar', entries: [], value: false, oos: false, fault: false }),
   EE: () => ({ desc: 'Event enrollment', etype: 5, notify: 0, ncls: 1, ref: 'AI:1', hi: 100, lo: 0, db: 1, limEn: [true, true], av: 1, td: 0, evEn: [false, false, false], ev: noEv(), value: 0, oos: false, fault: false, alarm: false }),
   LP: () => ({ desc: 'PID loop', value: 0, units: 98, cv: 'AI:1', mv: 'AO:1', spRef: '', sp: 21, action: 1, kp: 2, ki: 0.05, kd: 0, bias: 0, maxOut: 100, minOut: 0, prio: 15, covInc: 1, intv: 1000, oos: false, fault: false }),
-  LSP: () => ({ desc: 'Life safety point', value: 0, tracking: 0, mode: 1, accepted: [0, 1, 2], silenced: 0, opExp: 0, maint: 0, oos: false, fault: false }),
-  LSZ: () => ({ desc: 'Life safety zone', value: 0, tracking: 0, mode: 1, accepted: [0, 1, 2], silenced: 0, opExp: 0, members: [], oos: false, fault: false }),
+  LSP: () => ({ desc: 'Life safety point', value: 0, tracking: 0, mode: 1, accepted: [0, 1, 2], silenced: 0, opExp: 0, maint: 0, oos: false, fault: false, ...lsEv() }),
+  LSZ: () => ({ desc: 'Life safety zone', value: 0, tracking: 0, mode: 1, accepted: [0, 1, 2], silenced: 0, opExp: 0, members: [], oos: false, fault: false, ...lsEv() }),
   ACC: () => ({ desc: 'Pulse accumulator', value: 0, units: 95, max: 65535, scale: { k: 'float', v: 1 }, rate: 0, lim: 60, vbc: 0, vset: 0, oos: false, fault: false }),
   AD: () => ({ desc: 'Access door', pa: Array(16).fill(null), rd: 0, doorStatus: 0, lockStatus: 0, secured: 0, lockFault: false, pulse: 30, ext: 100, delay: 0, tooLong: 300, members: [], oos: false, fault: false }),
   AP: () => ({ desc: 'Access point', authStatus: 1, policy: 0, nPolicies: 1, authMode: 0, evt: 0, tag: 0, evtTime: null, cred: '', doors: [], prio: 15, oos: false, fault: false }),
@@ -1046,7 +1066,7 @@ function xoInit(o) {
   if (o.t === 'CAL') xoTick(null, o, Date.now(), 0);
 }
 const mkXO = (t, i) => { const o = { t, i }; xoInit(o); return o; };
-const evTypeOf = o => isOOR(o) ? 5 : 1;                                         // OUT_OF_RANGE or CHANGE_OF_STATE
+const evTypeOf = o => isLS(o) ? 8 : isOOR(o) ? 5 : 1;                         // CHANGE_OF_LIFE_SAFETY, OUT_OF_RANGE or CHANGE_OF_STATE
 const isOOR = o => o.t === 'AI' || (o.t === 'EE' && o.etype === 5);         // out-of-range (limits) rather than change-of-state detection
 const refOf = s => { const m = /^([A-Z]+):(\d+)$/.exec(String(s || '')); return m && OT[m[1]] !== undefined ? { type: OT[m[1]], inst: Number(m[2]) } : null; };
 const encObjRef = (s, c) => { const r = refOf(s); return r ? E.objId(r.type, r.inst, c) : E.objId(0, 4194303, c); };   // BACnetDeviceObjectReference with only the object identifier [1]
@@ -1124,8 +1144,8 @@ const XREQ = {
   CAL: [[75, 77, 79, 85, 23], [28]],
   EE: [[75, 77, 79, 37, 72, 83, 78, 36, 35, 0, 17, 130, 111], [28, 103]],
   LP: [[75, 77, 79, 85, 111, 36, 81, 82, 60, 19, 21, 20, 109, 108, 2, 88, 22], [28, 103, 118, 93, 94, 49, 50, 26, 27, 14, 61, 68]],
-  LSP: [[75, 77, 79, 85, 164, 111, 36, 81, 160, 175, 163, 161], [28, 103, 158]],
-  LSZ: [[75, 77, 79, 85, 164, 111, 36, 81, 160, 175, 163, 161, 165], [28, 103]],
+  LSP: [[75, 77, 79, 85, 164, 111, 36, 81, 160, 175, 163, 161], [28, 103, 158, 113, 17, 7, 166, 39, 35, 0, 72, 130]],
+  LSZ: [[75, 77, 79, 85, 164, 111, 36, 81, 160, 175, 163, 161, 165], [28, 103, 113, 17, 7, 166, 39, 35, 0, 72, 130]],
   ACC: [[75, 77, 79, 85, 111, 36, 81, 187, 117, 65], [28, 103, 182, 185, 186, 190, 191]],
   AD: [[75, 77, 79, 85, 111, 36, 81, 87, 104, 231, 233, 235, 228, 230, 227, 232, 229], [28, 103]],
   AP: [[75, 77, 79, 111, 36, 81, 260, 255, 289, 261, 247, 322, 250, 249, 246, 88], [28, 103]],
@@ -1137,7 +1157,7 @@ function xoProp(dev, o, pid) {
   const T = o.t, bad = () => new B.Err('error', 2, 32);
   switch (pid) {
     case 75: return { b: E.objId(OT[T], o.i) }; case 77: return { b: E.str(o.name) }; case 79: return { b: E.enum(OT[T]) }; case 28: return { b: E.str(o.desc || '') };
-    case 111: return { b: E.bits(flagsOf(o)) }; case 36: return { b: E.enum(xoEvState(o)) }; case 103: return { b: E.enum(o.fault ? 7 : 0) };
+    case 111: return { b: E.bits(flagsOf(o)) }; case 36: return { b: E.enum(xoEvState(o)) }; case 103: return { b: E.enum(o.fault ? 7 : isLS(o) && o.ev && o.ev.state === 1 ? 9 : 0) };   // 9 multi-state-fault (a fault value)
     case 81: if (T !== 'CAL' && T !== 'EE' && T !== 'SV' && T !== 'AVG' && T !== 'CMD' && T !== 'GRP') return { b: E.bool(!!o.oos) }; throw bad();
   }
   if (VK[T]) return valProp(o, pid);
@@ -1176,6 +1196,9 @@ function xoProp(dev, o, pid) {
         case 163: return { b: E.enum(o.silenced) }; case 161: return { b: E.enum(o.opExp) };
         case 158: if (T === 'LSP') return { b: E.enum(o.maint) }; break;
         case 165: if (T === 'LSZ') return { a: o.members.map(s => encObjRef(s, 1)) }; break;
+        case 7: return { a: o.alarmValues.map(v => E.enum(v)) }; case 166: return { a: o.lsAlarmValues.map(v => E.enum(v)) }; case 39: return { a: o.faultValues.map(v => E.enum(v)) };
+        case 35: return { b: E.bits(o.evEn) }; case 0: return { b: E.bits(o.ev.ack) }; case 17: return { b: E.uint(o.ncls) }; case 72: return { b: E.enum(o.notify) };
+        case 113: return { b: E.uint(o.td) }; case 130: return { a: o.ev.ts.map(tsChoice) };
       }
       break;
     case 'ACC':
@@ -1231,8 +1254,9 @@ function xoWrite(dev, o, pid, idx, vals, sp, prio) {
       }
       break;
     case 'LSP': case 'LSZ':
-      if (pid === 85) { if (!o.oos) throw bad(40); o.value = en(255); return; }
-      if (pid === 160) { const x = en(255); if (!o.accepted.includes(x)) throw bad(37); o.mode = x; return; }
+      if (pid === 85) { if (!o.oos) throw bad(40); o.value = en(65535); return; }        // 256-65535: vendor states (e.g. Siemens ISA states)
+      if (pid === 160) { const x = en(65535); if (!o.accepted.includes(x)) throw bad(37); o.mode = x; return; }
+      if (pid === 35) { o.evEn = bitsOf(v, 3); return; } if (pid === 17) { o.ncls = un(0, 4194303); return; } if (pid === 72) { o.notify = en(1); return; } if (pid === 113) { o.td = un(0, 4294967295); return; }
       break;
     case 'ACC': if (pid === 85) { if (!o.oos) throw bad(40); o.value = un(0, o.max); return; } if (pid === 65) { o.max = un(1, 4294967295); return; } break;
     case 'AD': {
@@ -1315,8 +1339,8 @@ const XF = {   // fields that xo-config may set, per type:  [kind, max or length
   CAL: {},
   EE: { etype: ['set', [1, 5]], ref: ['ref'], hi: ['num'], lo: ['num'], db: ['num'], av: ['int', 1], td: ['int'], ncls: ['int'], notify: ['int', 1], evEn: ['bools', 3], limEn: ['bools', 2] },
   LP: { cv: ['ref'], mv: ['ref'], spRef: ['ref'], sp: ['num'], action: ['int', 1], kp: ['num'], ki: ['num'], kd: ['num'], bias: ['num'], maxOut: ['num'], minOut: ['num'], prio: ['int', 16], covInc: ['num'], intv: ['int'], units: ['int'], oos: ['bool'], fault: ['bool'], value: ['num'] },
-  LSP: { value: ['int', 255], mode: ['int', 255], accepted: ['ints'], silenced: ['int', 3], opExp: ['int', 9], maint: ['int', 3], oos: ['bool'], fault: ['bool'] },
-  LSZ: { value: ['int', 255], mode: ['int', 255], accepted: ['ints'], silenced: ['int', 3], opExp: ['int', 9], members: ['refs'], oos: ['bool'], fault: ['bool'] },
+  LSP: { value: ['int', 65535], mode: ['int', 65535], accepted: ['ints'], silenced: ['int', 3], opExp: ['int', 9], maint: ['int', 3], oos: ['bool'], fault: ['bool'] },
+  LSZ: { value: ['int', 65535], mode: ['int', 65535], accepted: ['ints'], silenced: ['int', 3], opExp: ['int', 9], members: ['refs'], oos: ['bool'], fault: ['bool'] },
   ACC: { value: ['int'], max: ['int'], rate: ['num'], lim: ['int'], units: ['int'], vbc: ['int'], vset: ['int'], oos: ['bool'], fault: ['bool'] },
   AD: { rd: ['int', 3], doorStatus: ['int', 9], lockFault: ['bool'], pulse: ['int'], ext: ['int'], delay: ['int'], tooLong: ['int'], members: ['refs'], oos: ['bool'], fault: ['bool'] },
   AP: { authStatus: ['int', 6], policy: ['int'], nPolicies: ['int'], authMode: ['int', 5], prio: ['int', 16], doors: ['refs'], cred: ['cred'], oos: ['bool'], fault: ['bool'] }
@@ -1370,7 +1394,7 @@ function xoApply(dev, o, b) {
       case 'bool': o[k] = !!v; break;
       case 'ref': o[k] = refOk(v); break;
       case 'bools': if (!Array.isArray(v) || v.length !== f[1]) throw new Error(k + ' needs ' + f[1] + ' booleans'); o[k] = v.map(Boolean); break;
-      case 'ints': if (!Array.isArray(v) || !v.every(x => Number.isInteger(x) && x >= 0 && x <= 255)) throw new Error(k + ' must be an array of numbers'); o[k] = v.slice(); if (k === 'accepted' && !o.accepted.includes(o.mode) && o.accepted.length) o.mode = o.accepted[0]; break;
+      case 'ints': if (!Array.isArray(v) || !v.every(x => Number.isInteger(x) && x >= 0 && x <= 65535)) throw new Error(k + ' must be an array of numbers 0-65535'); o[k] = v.slice(); if (k === 'accepted' && !o.accepted.includes(o.mode) && o.accepted.length) o.mode = o.accepted[0]; break;
       case 'refs': if (!Array.isArray(v)) throw new Error(k + ' must be an array of objects such as "LSP:1"'); o[k] = v.map(refOk); break;
       case 'cred': if (v !== '' && !/^\d+:\d+$/.test(String(v))) throw new Error('cred is "type:instance"'); o[k] = String(v); break;
     }
@@ -2302,7 +2326,7 @@ function restartSim(why) {
   S.tickN = 0; S.lastTick = Date.now(); S.dirty = true; save();
   log('SYS', 'Restart', '', '', (why || 'restart') + ': ' + S.devices.length + ' devices on virtual network ' + S.cfg.network + ', COV subscriptions cleared');
 }
-const UPD_FIELDS = ['units', 'states', 'stateText', 'activeText', 'inactiveText', 'hi', 'lo', 'maxOut', 'minOut'];
+const UPD_FIELDS = ['units', 'states', 'stateText', 'activeText', 'inactiveText', 'hi', 'lo', 'maxOut', 'minOut', 'prio', 'ack', 'accepted', 'alarmValues', 'lsAlarmValues', 'faultValues', 'members', 'nodeType', 'nodeSubtype', 'subs', 'annots'];
 function mergeDevice(old, neu, opt, rep) {
   let changed = false;
   if (neu.name && neu.name !== old.name) { old.name = neu.name; changed = true; }

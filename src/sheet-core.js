@@ -142,6 +142,15 @@ const xb = (h, f, help) => xf(h, f, pBool, help, { list: BOOLS });
 const xl = (h, f, help) => xf(h, f, pList, help, { get: c => fList(c.x[f]), w: 22 });
 const xj = (h, f, help, g) => xf(h, f, pJson, help, { get: g || (c => fJson(c.x[f])), w: 40 });
 const xOF = [xb('Out of service', 'oos', 'Out_Of_Service'), xb('Fault', 'fault', 'TRUE = reliability fault')];
+const lsNums = v => pList(typeof v === 'number' ? String(v) : v).map(x => /^\d+$/.test(String(x).trim()) ? Number(x) : String(x).trim());
+const lsAlarm = [
+  col('Alarm values', 'alarmValues', lsNums, 'alarm', 'alarmValues', 'States that are an offnormal alarm, comma separated numbers or names: 1, 16, 267 or pre-alarm, abnormal (256-65535: vendor states)', { get: c => (c.a.alarmValues || []).join(', '), text: true, w: 16 }),
+  col('Life safety alarm values', 'lsAlarmValues', lsNums, 'alarm', 'lifeSafetyAlarmValues', 'States that are a life safety alarm: 2 (alarm)', { get: c => (c.a.lifeSafetyAlarmValues || []).join(', '), text: true, w: 16 }),
+  col('Fault values', 'faultValues', lsNums, 'alarm', 'faultValues', 'States that are a fault: 3 (fault)', { get: c => (c.a.faultValues || []).join(', '), text: true, w: 14 }),
+  col('Event enable', 'evEn', pBits(3, 'to-offnormal, to-fault, to-normal'), 'alarm', 'eventEnable', 'Three digits: to-offnormal, to-fault, to-normal. 111 = alarms on', { get: c => fBits(c.a.eventEnable), text: true }),
+  col('Time delay', 'td', pInt, 'alarm', 'timeDelay', 'Seconds', { get: c => c.a.timeDelay }),
+  col('Notify type', 'notify', pText, 'alarm', 'notifyType', 'alarm or event', { list: NOTIFY, get: c => c.a.notifyType }),
+  col('Notification class', 'ncls', pInt, 'alarm', 'notificationClass', 'Notification class number (NC sheet)', { get: c => c.a.notificationClass })];
 const VK_TYPES = { CSV: 'CharacterString', IV: 'Integer', PIV: 'PositiveInteger', LAV: 'LargeAnalog', BSV: 'BitString', OSV: 'OctetString', DV: 'Date', TV: 'Time', DTV: 'DateTime', DPV: 'DatePattern', TPV: 'TimePattern', DTPV: 'DateTimePattern' };
 
 const SHEETS = [
@@ -182,9 +191,9 @@ const SHEETS = [
   { name: 'LSP', types: ['LSP'], title: 'Life Safety Point', tab: 'C00000', cols: [xName, xDesc, xf('Present value', 'value', pInt, 'Life safety state: 0 quiet, 1 pre-alarm, 2 alarm, 3 fault, 7 active, 8 tamper, 22 supervisory (see the reference)'),
     xf('Mode', 'mode', pInt, '0 off, 1 on, 2 test, 3 manned, 4 unmanned, 5 armed, 6 disarmed ...'), xl('Accepted modes', 'accepted', 'Mode numbers, comma separated: 0, 1, 2'),
     xf('Silenced', 'silenced', pInt, '0 unsilenced, 1 audible silenced, 2 visible silenced, 3 all silenced'), xf('Operation expected', 'opExp', pInt, '0 none ... 9 (see the reference)'),
-    xf('Maintenance required', 'maint', pInt, '0 none, 1 periodic test, 2 need service operational, 3 need service inoperative'), ...xOF] },
+    xf('Maintenance required', 'maint', pInt, '0 none, 1 periodic test, 2 need service operational, 3 need service inoperative'), ...xOF, ...lsAlarm] },
   { name: 'LSZ', types: ['LSZ'], title: 'Life Safety Zone', tab: 'C00000', cols: [xName, xDesc, xf('Present value', 'value', pInt, 'Life safety state (as LSP)'), xf('Mode', 'mode', pInt, 'Life safety mode (as LSP)'), xl('Accepted modes', 'accepted', 'Mode numbers: 0, 1, 2'),
-    xf('Silenced', 'silenced', pInt, '0-3'), xf('Operation expected', 'opExp', pInt, '0-9'), xl('Zone members', 'members', 'Objects in the zone: LSP:1, LSP:2'), ...xOF] },
+    xf('Silenced', 'silenced', pInt, '0-3'), xf('Operation expected', 'opExp', pInt, '0-9'), xl('Zone members', 'members', 'Objects in the zone: LSP:1, LSP:2'), ...xOF, ...lsAlarm] },
   { name: 'ACC', types: ['ACC'], title: 'Accumulator', tab: 'BF8F00', cols: [xName, xDesc, xf('Pulse rate per minute', 'rate', pNum, 'Simulated pulses per minute; 0 = not counting'), xf('Present value', 'value', pInt, 'Pulse count'),
     xf('Max value', 'max', pInt, 'Max_Pres_Value; the count wraps to 0 after it'), xf('Units', 'units', pInt, 'Units (95 = no units)'),
     col('Scale type', 'scaleType', pText, 'acc-scale', 'type', 'float = units per pulse, integer = power of ten', { list: ['float', 'integer'], get: c => c.x.scale ? (c.x.scale.k === 'float' ? 'float' : 'integer') : 'float' }),
@@ -268,7 +277,7 @@ function collect(host) {
 }
 function ctxFor(host, d, o, nc) {
   const c = { o, d }, k = o.t + ':' + o.i, q = { device: d.inst, object: k };
-  if (o.t === 'AI' || o.t === 'BI') c.a = host.api('GET', 'alarm', null, q).body;
+  if (o.t === 'AI' || o.t === 'BI' || o.t === 'LSP' || o.t === 'LSZ') c.a = host.api('GET', 'alarm', null, q).body;
   if (o.t === 'TL' || o.t === 'TLM' || o.t === 'EL') c.t = host.api('GET', 'trend', null, Object.assign({ count: 0 }, q)).body;
   if (o.t === 'SCH') c.s = host.api('GET', 'schedule', null, { device: d.inst, instance: o.i }).body;
   if (o.t === 'NC') c.n = nc ? nc[o.i] : host.api('GET', 'nc', null, { device: d.inst }).body.find(n => n.instance === o.i);
