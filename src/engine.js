@@ -1374,6 +1374,7 @@ function xoApply(dev, o, b) {
   const num = (v, n) => { const x = Number(v); if (v === '' || v === null || !isFinite(x)) throw new Error(n + ' must be a number'); return x; };
   if (HV[o.t]) return hvApply(dev, o, b);
   if (VK[o.t] || o.t === 'SV' || o.t === 'NP') return xoApply2(dev, o, b, num);
+  if (isLS(o) && b.mode !== undefined) { const acc = b.accepted !== undefined ? b.accepted : o.accepted; if (Array.isArray(acc) && acc.length && !acc.includes(Number(b.mode))) throw new Error('mode ' + b.mode + ' is not one of the accepted modes ' + acc.join(', ')); }
   const spec = XF[o.t];
   for (const k of Object.keys(b)) {
     const v = b[k];
@@ -2507,6 +2508,41 @@ function applyTL(dev, o, b) {
 }
 const logOf = (d, k, i) => { if (!k) return objOf(d, 'TL', i); const o = d._idx[k]; if (!o || !isLog(o.t)) throw new Error('no trend log, trend log multiple or event log ' + k + ' in device ' + d.inst); return o; };
 const objOf = (d, t, i) => { const o = d._idx[t + ':' + (i === undefined ? 1 : Number(i))]; if (!o) throw new Error('no ' + t + ' object ' + (i === undefined ? 1 : i) + ' in device ' + d.inst); return o; };
+// one object's settings as the JSON its POST request accepts (the simulation page edits these)
+const SET_ACTIONS = ['release', 'command', 'start', 'stop', 'expire', 'reset', 'run', 'adjust', 'programChange', 'clear'];
+function settingsJson(d, k) {
+  const o = d._idx[k]; if (!o) throw new Error('unknown object ' + k + ' in device ' + d.inst);
+  const base = { deviceInstance: d.inst, object: k }, out = { object: k, type: ({ TL: 'TrendLog', TLM: 'TrendLogMultiple', EL: 'EventLog', SCH: 'Schedule', NC: 'NotificationClass' })[o.t] || XN[o.t] || o.t, name: o.name, sections: [] };
+  if (o.t === 'TL' || o.t === 'TLM' || o.t === 'EL') {
+    const t = tlJson(o, 0), v = { name: o.name };
+    if (o.t === 'TL') v.source = t.source; if (o.t === 'TLM') v.sources = t.sources;
+    if (o.t === 'TL') v.loggingType = t.loggingType; if (o.t !== 'EL') v.interval = t.interval;
+    Object.assign(v, { bufferSize: t.bufferSize, stopWhenFull: t.stopWhenFull, enable: t.enabled, start: t.start, stop: t.stop, notificationThreshold: t.notification.threshold,
+      notificationClass: t.notification.class, eventEnable: t.notification.eventEnable, notifyType: t.notification.notifyType });
+    out.sections.push({ title: 'Log settings', cmd: 'trend-config', base, values: v, actions: ['clear'] });
+  } else if (o.t === 'SCH') {
+    const j = schJson(o), dt = j.default && j.default.type !== 'null' ? j.default.type : null;
+    out.sections.push({ title: 'Schedule settings', cmd: 'schedule-config', base: { deviceInstance: d.inst, instance: o.i }, actions: [], values: {
+      name: o.name, valueType: dt || ((j.weekly.flat().find(e => e.type !== 'null') || {}).type) || 'real', default: dt ? j.default.value : null,
+      weekly: j.weekly.map(day => day.map(e => ({ time: e.time, value: e.value }))),
+      exceptions: j.exceptions.map(e => Object.assign({}, e, { times: e.times.map(x => ({ time: x.time, value: x.value })) })),
+      targets: j.targets.map(t => t.device !== undefined && t.device !== null ? { object: t.object, device: t.device } : { object: t.object }), priority: j.priority, effective: j.effective, oos: j.outOfService } });
+  } else if (o.t === 'NC') {
+    out.sections.push({ title: 'Notification class settings', cmd: 'nc-config', base: { deviceInstance: d.inst, instance: o.i }, actions: [], values: { name: o.name, priority: o.prio, ackRequired: o.ack, recipients: o.rcpt.map(destJson) } });
+  } else if (XO[o.t]) {
+    const x = xoJson(o), v = {}, acts = [];
+    for (const f of x.settable) {
+      if (SET_ACTIONS.includes(f)) { acts.push(f); continue; }
+      let val = x.fields[f];
+      if (f === 'value') val = x.fields.priorityArray ? x.fields.priorityArray[7] : x.fields.value !== undefined ? x.fields.value : x.fields.presentValue;
+      if (val === undefined) continue; v[f] = val;
+    }
+    if (o.t === 'ACC') { v.scale = { type: o.scale && o.scale.k === 'float' ? 'float' : 'integer', value: o.scale ? o.scale.v : 1 }; v.prescale = o.pre ? { multiplier: o.pre.m, moduloDivide: o.pre.d } : null; }
+    out.sections.push({ title: 'Settings', cmd: 'xo-config', base, wrap: 'set', values: v, actions: acts, format: x.format, commandable: !!x.fields.priorityArray });
+  } else throw new Error(k + ': no JSON settings (the basic point types are set with the controls above)');
+  if (o.ev && isLS(o)) { const a = alarmJson(o); out.sections.push({ title: 'Alarm reporting (CHANGE_OF_LIFE_SAFETY)', cmd: 'alarm-config', base, actions: [], values: { alarmValues: a.alarmValues, lifeSafetyAlarmValues: a.lifeSafetyAlarmValues, faultValues: a.faultValues, eventEnable: a.eventEnable, notifyType: a.notifyType, timeDelay: a.timeDelay, notificationClass: a.notificationClass } }); }
+  return out;
+}
 function pointConfig(d, b) {                                 // identity and presentation of AI..MSV objects (and name/description of any object)
   const o = d._idx[b.object]; if (!o) throw new Error('unknown object ' + b.object + ' in device ' + d.inst);
   const pt = isAn(o.t) || isBin(o.t) || isMs(o.t), num = (v, n) => { const x = Number(v); if (v === '' || v === null || typeof v === 'boolean' || !isFinite(x)) throw new Error(n + ' must be a number'); return x; };
@@ -2555,6 +2591,7 @@ function api(msg) {
       else if (cmd === 'bindings') res = Object.keys(S.bind).map(k => ({ device: Number(k), address: S.bind[k].ip + ':' + S.bind[k].port, network: S.bind[k].snet }));
       else if (cmd === 'trend') res = tlJson(logOf(dev(q.device), q.object, q.instance), q.count);
       else if (cmd === 'schedule') res = schJson(objOf(dev(q.device), 'SCH', q.instance));
+      else if (cmd === 'settings') res = settingsJson(dev(q.device), q.object);
       else if (cmd === 'xo') { const o = dev(q.device)._idx[q.object]; if (!o || !XO[o.t]) throw new Error('no such object of the additional types: ' + q.object); res = xoJson(o); }
       else if (cmd === 'objects') res = dev(q.device).objs.map(summary);
       else if (cmd === 'log') res = S.log.slice(-200).reverse();

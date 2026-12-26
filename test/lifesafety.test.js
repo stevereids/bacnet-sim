@@ -86,6 +86,15 @@ const to = (mac, apdu) => B.frame(apdu, { dnet: NET, dadr: Buffer.from([mac]), h
     const a = await req(29, Buffer.alloc(0)); assert.strictEqual(a.type, 3);
     assert.ok(a.data.indexOf(Buffer.from(E.objId(OT.LSZ, 1203, 0))) >= 0, 'GetEventInformation lists the zone (unacknowledged transitions)');
     ok('GetEventInformation lists the zone with its unacknowledged transitions');
+    // the simulation page's JSON editor: GET settings gives the values in the shape its POST accepts
+    r = await web('GET', 'settings?device=1001&object=LSZ:1203'); assert.strictEqual(r.status, 200, r.text);
+    assert.deepStrictEqual(r.json.sections.map(x => x.cmd), ['xo-config', 'alarm-config']);
+    const al = r.json.sections[1]; assert.deepStrictEqual(al.values.alarmValues, [1, 16, 267]);
+    r = await web('POST', al.cmd, Object.assign({}, al.base, { faultValues: [3, 256] })); assert.strictEqual(r.status, 200, r.text);
+    r = await web('POST', 'xo-config', { deviceInstance: 1001, object: 'LSZ:1203', set: { mode: 77 } }); assert.strictEqual(r.status, 400); assert.ok(/accepted modes/.test(r.json.error));
+    for (const k of ['NC:1', 'TL:1', 'SCH:1']) { r = await web('GET', 'settings?device=1001&object=' + k); assert.strictEqual(r.status, 200, k + ' ' + r.text); const sc = r.json.sections[0]; const b = Object.assign({}, sc.base, sc.wrap ? { [sc.wrap]: { name: sc.values.name } } : { name: sc.values.name }); const w = await web('POST', sc.cmd, b); assert.strictEqual(w.status, 200, k + ' ' + w.text); }
+    r = await web('GET', 'settings?device=1001&object=AI:1'); assert.strictEqual(r.status, 400);
+    ok('settings API for the JSON editor: life safety zone (settings + alarm reporting), NC, TL and SCH; mode must be an accepted mode');
   } catch (e) { console.error('FAIL', e.stack || e); console.error(srv.output().slice(-3000)); const lg = await web('GET', 'log?limit=30'); console.error((lg.json || []).slice ? JSON.stringify(lg.json).slice(-3000) : lg.text.slice(-3000)); process.exitCode = 1; }
   finally { if (c) c.s.close(); await stop(srv); }
   console.log(process.exitCode ? 'FAILED' : 'all ' + n + ' life safety alarm tests passed');

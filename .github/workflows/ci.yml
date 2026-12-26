@@ -22,6 +22,7 @@ jobs:
         run: |
           node node-red/build-flow.js
           node tools/make-cli.js
+          node tools/make-sim-help.js --check
           git diff --exit-code node-red/bacnet-sim-flow.json tools/ede-to-state.js
   windows-exe:
     needs: test
